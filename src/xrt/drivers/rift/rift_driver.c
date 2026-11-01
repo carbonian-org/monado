@@ -1513,7 +1513,6 @@ rift_add_to_constellation_tracker(struct rift_hmd *hmd, struct t_constellation_t
 
 		struct t_constellation_tracker_device_params controller_params = {
 		    .led_model = controller->input.calibration.led_model,
-		    .tracking_source = &controller->constellation_tracking_source,
 		};
 
 		controller->constellation_tracker = tracker;

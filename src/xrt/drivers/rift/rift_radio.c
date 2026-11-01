@@ -80,15 +80,19 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 		                           XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
 
 		if (controller->use_constellation) {
-			// borrow the angular velocity from the IMU, but just use the constellation position and
-			// orientation
+			// The constellation tracker fuses the cameras with the controller's IMU (since the tracker
+			// took over fusion): take its pose, borrowing the angular velocity from our own IMU fusion.
+			// Without a pose from it (not seen yet, lost) the IMU-only orientation stays.
 			struct xrt_vec3 ang_vel = relation->angular_velocity;
-			m_relation_history_get(controller->constellation_relation_history, at_timestamp_ns, relation);
-			relation->angular_velocity = ang_vel;
-			relation->relation_flags =
-			    XRT_SPACE_RELATION_POSITION_VALID_BIT | XRT_SPACE_RELATION_POSITION_TRACKED_BIT |
-			    XRT_SPACE_RELATION_ORIENTATION_VALID_BIT | XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT |
-			    XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
+			struct xrt_space_relation tracked = XRT_SPACE_RELATION_ZERO;
+			if (t_constellation_tracker_get_tracked_pose(controller->constellation_tracker,
+			                                             controller->constellation_device_id,
+			                                             at_timestamp_ns, &tracked) >= 0 &&
+			    tracked.relation_flags != 0) {
+				*relation = tracked;
+				relation->angular_velocity = ang_vel;
+				relation->relation_flags |= XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
+			}
 		}
 	}
 
@@ -394,16 +398,10 @@ void
 touch_controller_constellation_device_push_constellation_tracker_sample(
     struct t_constellation_tracker_device *connection, struct t_constellation_tracker_sample *sample)
 {
-	struct rift_touch_controller *controller =
-	    container_of(connection, struct rift_touch_controller, constellation_device);
-
-	struct xrt_space_relation relation = XRT_SPACE_RELATION_ZERO;
-	relation.pose = sample->pose;
-	relation.relation_flags = XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT |
-	                          XRT_SPACE_RELATION_ORIENTATION_VALID_BIT | XRT_SPACE_RELATION_POSITION_TRACKED_BIT |
-	                          XRT_SPACE_RELATION_POSITION_VALID_BIT;
-
-	m_relation_history_push(controller->constellation_relation_history, &relation, sample->timestamp_ns);
+	// Since the constellation tracker does the fusion itself, poses are asked of it
+	// (rift_touch_controller_get_tracked_pose), as the HMD does: nothing to keep here.
+	(void)connection;
+	(void)sample;
 }
 
 static struct rift_touch_controller *
