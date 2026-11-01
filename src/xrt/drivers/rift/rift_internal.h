@@ -750,6 +750,10 @@ struct rift_lost_hold
 void
 rift_lost_hold_apply(struct rift_lost_hold *hold, struct xrt_space_relation *relation, int64_t last_seen_ns);
 
+//! Whether no camera has seen the device for RIFT_LOST_HOLD_AFTER_NS (and holding is on).
+bool
+rift_lost_hold_is_lost(int64_t last_seen_ns);
+
 struct rift_touch_controller
 {
 	struct xrt_device base;

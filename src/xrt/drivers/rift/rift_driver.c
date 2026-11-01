@@ -575,6 +575,13 @@ rift_upload_back_strap_disable_pattern(struct rift_hmd *hmd)
 	return 0;
 }
 
+bool
+rift_lost_hold_is_lost(int64_t last_seen_ns)
+{
+	return debug_get_bool_option_rift_hold_lost_position() && last_seen_ns != 0 &&
+	       (int64_t)os_monotonic_get_ns() - last_seen_ns > RIFT_LOST_HOLD_AFTER_NS;
+}
+
 void
 rift_lost_hold_apply(struct rift_lost_hold *hold, struct xrt_space_relation *relation, int64_t last_seen_ns)
 {
@@ -629,9 +636,20 @@ get_raw_pose(struct rift_hmd *hmd, timepoint_ns when_ns, struct xrt_relation_cha
 			relation = XRT_C11_COMPOUND(struct xrt_space_relation) XRT_SPACE_RELATION_ZERO;
 		}
 
+		int64_t last_seen_ns =
+		    t_constellation_tracker_get_last_seen_ns(hmd->constellation_tracker, hmd->constellation_device_id);
+		bool unseen = rift_lost_hold_is_lost(last_seen_ns);
+		if (unseen) {
+			// Lost: the guard must not learn the IMU's drift as "good", and the first optical pose after
+			// is taken as the new start (it used to be rejected as a jump from the drift, and the glide back
+			// went to the drift, tens of metres away).
+			hmd->hmd_last_good_ns = 0;
+			hmd->hmd_rejecting_since_ns = 0;
+		}
+
 		// A head moving faster than RIFT_HMD_MAX_SPEED (3 m/s) from the last good pose is a jump, not a head:
 		// the last good pose is held, untracked, until the new place has lasted 300 ms.
-		if ((relation.relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT) != 0) {
+		if (!unseen && (relation.relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT) != 0) {
 			double dt = (double)(when_ns - hmd->hmd_last_good_ns) / (double)U_TIME_1S_IN_NS;
 			struct xrt_vec3 d = m_vec3_sub(relation.pose.position, hmd->hmd_last_good.pose.position);
 			bool ok = hmd->hmd_last_good_ns == 0 || dt <= 0.0 ||
@@ -653,9 +671,7 @@ get_raw_pose(struct rift_hmd *hmd, timepoint_ns when_ns, struct xrt_relation_cha
 			}
 		}
 
-		rift_lost_hold_apply(&hmd->lost_hold, &relation,
-		                     t_constellation_tracker_get_last_seen_ns(hmd->constellation_tracker,
-		                                                              hmd->constellation_device_id));
+		rift_lost_hold_apply(&hmd->lost_hold, &relation, last_seen_ns);
 	}
 
 	// Fallback to 3dof

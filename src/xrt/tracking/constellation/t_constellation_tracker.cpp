@@ -34,6 +34,9 @@
 namespace xrt::tracking::constellation {
 
 DEBUG_GET_ONCE_LOG_OPTION(constellation_tracker_log, "CONSTELLATION_TRACKER_LOG", U_LOGGING_WARN)
+//! Past this without an optical pose, searches are seeded from the last seen position, not the IMU's drift.
+static constexpr int64_t kUnseenPriorNs = 200 * U_TIME_1MS_IN_NS;
+
 DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_deep_search_hz, "CONSTELLATION_TRACKER_DEEP_SEARCH_HZ", 10)
 DEBUG_GET_ONCE_OPTION(constellation_tracker_data_recorder_output, "CONSTELLATION_TRACKER_DATA_RECORDER_OUTPUT", "")
 
@@ -812,6 +815,25 @@ Camera::processSampleFast(CameraSample &sample)
 	for (std::unique_ptr<Device> &device : tracker->devices) {
 		xrt_space_relation device_predicted_relation = XRT_SPACE_RELATION_ZERO; //< AKA "the prior"
 		device->sensor_fusion->getTrackedPose(sample.timestamp_ns, device_predicted_relation);
+
+		/*
+		 * Unseen for a while, the fusion's position is the IMU integrated twice and runs off (tens of metres
+		 * after a few seconds), and the searches seeded with it project every LED off the image and fail.
+		 * Seed them with the last place a camera saw the device instead (a seated user stays close to it);
+		 * the orientation keeps the IMU's.
+		 */
+		{
+			int64_t last_seen = device->last_seen_ns.load(std::memory_order_relaxed);
+			if (last_seen != 0 && sample.timestamp_ns - last_seen > kUnseenPriorNs &&
+			    (device_predicted_relation.relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT) != 0) {
+				std::lock_guard<os::Mutex> data_lock(device->data_lock);
+				if (device->locked_data.last_known_pose.has_value()) {
+					device_predicted_relation.pose.position =
+					    device->locked_data.last_known_pose->Txr_world_device.position;
+					device_predicted_relation.linear_velocity = XRT_VEC3_ZERO;
+				}
+			}
+		}
 
 		bool prior_pose_valid =
 		    (device_predicted_relation.relation_flags &

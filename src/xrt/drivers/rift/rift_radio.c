@@ -237,6 +237,13 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 			                                             at_timestamp_ns, &tracked) >= 0 &&
 			    tracked.relation_flags != 0) {
 				const struct xrt_quat imu_q = relation->pose.orientation;
+				int64_t last_seen_ns = t_constellation_tracker_get_last_seen_ns(
+				    controller->constellation_tracker, controller->constellation_device_id);
+				if (rift_lost_hold_is_lost(last_seen_ns)) {
+					// Lost: the guards must not learn the IMU's drift; the next optical pose starts afresh.
+					controller->have_last_good = false;
+					controller->rejecting_since_ns = 0;
+				}
 				bool plausible = touch_pose_plausible(controller, at_timestamp_ns, &tracked);
 				bool speed_ok = plausible && touch_speed_plausible(controller, at_timestamp_ns, &tracked);
 				rec_tracked = tracked;
@@ -264,9 +271,7 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 					relation->relation_flags |= XRT_SPACE_RELATION_POSITION_VALID_BIT;
 				}
 				// No camera has seen it for a while: hold the position (the IMU alone drifts it away).
-				rift_lost_hold_apply(&controller->lost_hold, relation,
-				                     t_constellation_tracker_get_last_seen_ns(
-				                         controller->constellation_tracker, controller->constellation_device_id));
+				rift_lost_hold_apply(&controller->lost_hold, relation, last_seen_ns);
 				// The orientation is the IMU's, in the tracker's frame (once the offset is known).
 				touch_apply_world_offset(controller, &imu_q, &relation->pose.orientation);
 				relation->angular_velocity = ang_vel;
