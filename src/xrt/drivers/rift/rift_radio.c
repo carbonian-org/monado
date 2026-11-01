@@ -39,6 +39,7 @@ rift_update_input(struct xrt_device *device, size_t index, union xrt_input_value
 
 DEBUG_GET_ONCE_FLOAT_OPTION(rift_touch_max_reach, "RIFT_TOUCH_MAX_REACH", 1.0f)
 DEBUG_GET_ONCE_FLOAT_OPTION(rift_touch_max_speed, "RIFT_TOUCH_MAX_SPEED", 6.0f)
+DEBUG_GET_ONCE_FLOAT_OPTION(rift_touch_imu_tilt, "RIFT_TOUCH_IMU_TILT", 45.0f)
 
 //! Poses rejected in a row for this long mean the controller really is elsewhere (back from out of view).
 #define RIFT_TOUCH_REACQUIRE_NS (300 * U_TIME_1MS_IN_NS)
@@ -73,6 +74,23 @@ touch_pose_plausible(struct rift_touch_controller *controller, int64_t at_ns, co
 
 	struct xrt_vec3 d = m_vec3_sub(tracked->pose.position, head.pose.position);
 	return m_vec3_len(d) <= debug_get_float_option_rift_touch_max_reach();
+}
+
+//! Turns a vector from the Touch IMU's frame into the LED model's: v' = Rx(-tilt) v.
+static void
+touch_imu_to_model(struct xrt_vec3 *v)
+{
+	static float c = 0.0f, s = 0.0f;
+	static bool init = false;
+	if (!init) {
+		float tilt = DEG_TO_RAD(debug_get_float_option_rift_touch_imu_tilt());
+		c = cosf(tilt);
+		s = sinf(tilt);
+		init = true;
+	}
+	float y = v->y, z = v->z;
+	v->y = c * y + s * z;
+	v->z = -s * y + c * z;
 }
 
 /*!
@@ -1121,6 +1139,15 @@ rift_touch_controller_handle_radio_input_report(struct rift_hmd *hmd,
 
 	math_matrix_3x3_transform_vec3((struct xrt_matrix_3x3 *)&c->accel_calibration, &raw_accel, &accel);
 	math_vec3_accum(&c->accel_offset, &accel);
+
+	// The IMU sits tilted in the controller: its frame is the LED model's (the tracker's device frame) turned
+	// by RIFT_TOUCH_IMU_TILT (45 degrees) about X. The calibration only straightens its axes, so the samples
+	// are turned into the model's frame here, for the tracker's fusion and ours. Measured on both CV1 Touch,
+	// from the optical angular velocity against the gyro (carbonian-control reports/monado-study.md); left
+	// out, the fused orientation fought the optical one (worst on the left hand) and twisting the wrist moved
+	// the aim, a device-side rotation no world-side offset can absorb.
+	touch_imu_to_model(&gyro);
+	touch_imu_to_model(&accel);
 
 	controller->input.device_remote_ns +=
 	    (timepoint_ns)(message.touch.timestamp - controller->input.last_device_remote_us) * U_TIME_1US_IN_NS;
