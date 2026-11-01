@@ -1,0 +1,28 @@
+# Carbonian's fork of Monado
+
+Private, like Carbonian's foot. `main` is upstream Monado (gitlab.freedesktop.org/monado/monado) plus Carbonian's
+commits; rebased onto upstream when it moves. The Carbonian distribution builds this tree without X11, XCB, SDL2 or
+OpenCV (carbonian-control `tools/build-monado.sh` locally; the factory will package it). Measurements and the
+reasons behind each change: carbonian-control `reports/monado-study.md`.
+
+What it changes, for the Oculus Rift CV1 on a seated desk:
+
+- Rift constellation tracking of the Touch controllers (upstream MRs !2941 and !2978, ported to the fused tracker),
+  controllers that wake late joining the tracker, and the controllers on the tracker's tracking origin.
+- The Touch IMU's 45-degree tilt from the LED model; IMU-only orientation with the tracker's world offset settled
+  before use; candidates gated by the IMU's orientation; tracked devices claiming their blobs first.
+- Seated guards (reach, speed), the position held while no camera sees a device and glided back, searches seeded
+  from the last seen position, and the fusion's prediction bounded.
+- The radio thread surviving a controller that does not answer (haptics sent, not waited for; bounded waits) and a
+  stale IMU freezing the orientation.
+- Sensor (rig) calibration saved and loaded per sensor serial (~/.config/monado/rift/sensor_poses.json).
+- Optical tracking only while a session runs (idle ~120% -> ~7% of a CPU); XRT_SESSION_HOOK (on/off at the first
+  session and the last); st/oxr rebinding from the suggested profile that maps the most binding points.
+- Cost: the deep search rate-limited and time-budgeted, one Ceres thread per fusion solve, one solve per exposure,
+  the vblank thread sleeping and registering every 10th frame (NVIDIA), real-time threads at the priority the user
+  may take, threads named (and names cut to Linux's 15 characters).
+- Recording for offline work: RIFT_IMU_RECORD_DIR (raw IMU, the Touch poses given out), CONSTELLATION_TRACKER_TIMING.
+
+Worth proposing upstream (each needs an account on gitlab.freedesktop.org): the tracking origin ordering, the IMU
+tilt, the radio thread ending on any error and its unbounded wait, the vblank thread on NVIDIA, the Ceres pool size,
+SCHED_FIFO at the platform maximum.
