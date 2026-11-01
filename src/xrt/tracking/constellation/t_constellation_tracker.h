@@ -106,6 +106,14 @@ struct t_constellation_tracker_params
 	enum t_constellation_tracker_flags flags;
 	struct t_constellation_tracker_camera_mosaic mosaics[XRT_CONSTELLATION_MAX_TRACKING_MOSAICS];
 	size_t num_mosaics;
+
+	/*!
+	 * Called (from the calibration thread) once the sensor calibration has given the cameras their poses, so
+	 * the caller can keep them (t_constellation_tracker_get_camera_pose) and skip the calibration next time by
+	 * passing them back as concrete poses. May be NULL.
+	 */
+	void (*calibrated_callback)(void *data);
+	void *calibrated_callback_data;
 };
 
 /*!
@@ -124,6 +132,17 @@ t_constellation_tracker_add_device(struct t_constellation_tracker *tracker,
 
 int
 t_constellation_tracker_remove_device(struct t_constellation_tracker *tracker, t_constellation_device_id_t device);
+
+/*!
+ * A camera's pose in its mosaic's tracking origin, and whether it is concrete (given or calibrated): what to save
+ * after the sensor calibration. Returns -1 for a camera that does not exist.
+ */
+int
+t_constellation_tracker_get_camera_pose(struct t_constellation_tracker *tracker,
+                                        size_t mosaic_idx,
+                                        size_t camera_idx,
+                                        struct xrt_pose *out_pose,
+                                        bool *out_concrete);
 
 struct xrt_tracking_origin *
 t_constellation_tracker_get_tracking_origin(struct t_constellation_tracker *tracker);

@@ -152,6 +152,10 @@ run_room_calibration_func(void *ptr)
 
 	CT_INFO(tracker, "Sensor calibration done: every device tracked now");
 
+	if (tracker->params.calibrated_callback != nullptr) {
+		tracker->params.calibrated_callback(tracker->params.calibrated_callback_data);
+	}
+
 	std::shared_lock devices_lock(tracker->device_lock);
 	for (auto &device : tracker->devices) {
 		// Re-enable all devices now that setup is done.
@@ -1720,6 +1724,27 @@ t_constellation_tracker_add_device(t_constellation_tracker *raw_tracker,
 		CT_ERROR(tracker, "Failed to add device to constellation tracker: %s", e.what());
 		return -1;
 	}
+
+	return 0;
+}
+
+int
+t_constellation_tracker_get_camera_pose(t_constellation_tracker *raw_tracker,
+                                        size_t mosaic_idx,
+                                        size_t camera_idx,
+                                        xrt_pose *out_pose,
+                                        bool *out_concrete)
+{
+	ConstellationTracker *tracker = ConstellationTracker::Get(raw_tracker);
+
+	if (mosaic_idx >= tracker->mosaics.size() || camera_idx >= tracker->mosaics[mosaic_idx]->cameras.size()) {
+		return -1;
+	}
+
+	auto &camera = tracker->mosaics[mosaic_idx]->cameras[camera_idx];
+	std::unique_lock<os::Mutex> lock(camera->processing_lock);
+	*out_pose = camera->locked_data.Txr_origin_cam;
+	*out_concrete = camera->locked_data.has_concrete_pose;
 
 	return 0;
 }

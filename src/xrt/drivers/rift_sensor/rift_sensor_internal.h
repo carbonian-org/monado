@@ -38,6 +38,8 @@ struct rift_sensor
 	struct t_camera_calibration calibration;
 	struct libusb_device_handle *hid_dev;
 	bool usb2;
+	//! The USB serial number (iSerialNumber), stable across plugs: keys the sensor's saved pose.
+	char serial[64];
 
 	time_duration_ns frame_interval;
 };

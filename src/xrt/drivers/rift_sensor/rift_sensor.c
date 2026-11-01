@@ -479,6 +479,13 @@ rift_sensor_create(struct rift_sensor_context *context,
 
 	sensor->hid_dev = device_handle;
 
+	sensor->serial[0] = '\0';
+	if (desc->iSerialNumber != 0 &&
+	    libusb_get_string_descriptor_ascii(device_handle, desc->iSerialNumber, (unsigned char *)sensor->serial,
+	                                       sizeof(sensor->serial)) < 0) {
+		sensor->serial[0] = '\0';
+	}
+
 	ret = uvc_fs_create(context->usb_ctx, device_handle, desc, rift_sensor_setup_stream_parameters_callback,
 	                    rift_sensor_post_init_callback, context, xfctx, &sensor->frame_server);
 	if (ret < 0) {
@@ -776,6 +783,12 @@ enum rift_variant
 rift_sensor_get_variant(struct rift_sensor *sensor)
 {
 	return sensor->variant;
+}
+
+const char *
+rift_sensor_get_serial(struct rift_sensor *sensor)
+{
+	return sensor->serial;
 }
 
 void

@@ -26,6 +26,8 @@
 #include "util/u_var.h"
 #include "util/u_sink.h"
 #include "util/u_builder_search.h"
+#include "util/u_file.h"
+#include "util/u_json.h"
 
 #include "target_builder_helpers.h"
 #include "b_system_devices.h"
@@ -69,6 +71,10 @@ struct rift_builder
 	struct u_sink_debug *blobwatch_debug_sinks;
 
 	struct t_constellation_tracker *constellation_tracker;
+
+	//! The serial of each camera of the tracker's mosaic, in mosaic order: keys the saved sensor poses.
+	const char *camera_serials[XRT_TRACKING_MAX_CAMS];
+	size_t num_camera_serials;
 
 	//! One per streaming sensor, between its frame server and the tracker: closed while no session tracks.
 	struct u_sink_gate **tracking_gates;
@@ -366,6 +372,117 @@ add_devices_to_constellation_tracker(struct rift_builder *rb)
 }
 
 #ifdef XRT_BUILD_DRIVER_RIFT_SENSOR
+/*
+ * The sensors' poses, saved after a sensor (rig) calibration and given back as concrete poses at the next start:
+ * the sensors stay where they are, so the ~3000 samples of the headset moving in view are needed once, not at
+ * every start. ~/.config/monado/rift/sensor_poses.json, the poses keyed by each sensor's USB serial; used only when
+ * every sensor of the mosaic is in it (one origin for all), otherwise the calibration runs as before. Delete the
+ * file after moving a sensor.
+ */
+#define RIFT_SENSOR_POSES_FILE "sensor_poses.json"
+
+static bool
+rift_load_sensor_poses(struct rift_builder *rb, struct t_constellation_tracker_camera_mosaic *mosaic)
+{
+	FILE *f = u_file_open_file_in_config_dir_subpath("rift", RIFT_SENSOR_POSES_FILE, "r");
+	if (f == NULL) {
+		return false;
+	}
+	char buf[8192];
+	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	buf[n] = '\0';
+
+	cJSON *root = cJSON_Parse(buf);
+	const cJSON *cams = root ? u_json_get(root, "cameras") : NULL;
+	struct xrt_pose poses[XRT_TRACKING_MAX_CAMS];
+	bool found_all = cams != NULL && cJSON_IsArray(cams) && mosaic->num_cameras > 0;
+
+	for (size_t c = 0; found_all && c < mosaic->num_cameras; c++) {
+		bool found = false;
+		const cJSON *cam = NULL;
+		cJSON_ArrayForEach(cam, cams)
+		{
+			char serial[64] = {0};
+			const cJSON *p = u_json_get(cam, "position");
+			const cJSON *o = u_json_get(cam, "orientation");
+			if (!u_json_get_string_into_array(u_json_get(cam, "serial"), serial, sizeof(serial)) ||
+			    strcmp(serial, rb->camera_serials[c]) != 0 || p == NULL || o == NULL ||
+			    cJSON_GetArraySize(p) != 3 || cJSON_GetArraySize(o) != 4) {
+				continue;
+			}
+			poses[c] = (struct xrt_pose){
+			    .orientation = {(float)cJSON_GetArrayItem(o, 0)->valuedouble,
+			                    (float)cJSON_GetArrayItem(o, 1)->valuedouble,
+			                    (float)cJSON_GetArrayItem(o, 2)->valuedouble,
+			                    (float)cJSON_GetArrayItem(o, 3)->valuedouble},
+			    .position = {(float)cJSON_GetArrayItem(p, 0)->valuedouble,
+			                 (float)cJSON_GetArrayItem(p, 1)->valuedouble,
+			                 (float)cJSON_GetArrayItem(p, 2)->valuedouble},
+			};
+			found = true;
+			break;
+		}
+		found_all = found_all && found && rb->camera_serials[c][0] != '\0';
+	}
+	cJSON_Delete(root);
+
+	if (!found_all) {
+		RIFT_INFO(rb, "Saved sensor poses do not cover every sensor: calibrating");
+		return false;
+	}
+	for (size_t c = 0; c < mosaic->num_cameras; c++) {
+		mosaic->cameras[c].pose_in_origin = poses[c];
+		mosaic->cameras[c].has_concrete_pose = true;
+	}
+	RIFT_INFO(rb, "Sensor poses loaded for %zu sensors: no calibration needed", mosaic->num_cameras);
+	return true;
+}
+
+//! The tracker's calibrated callback: every camera's pose, keyed by serial, into the file.
+static void
+rift_save_sensor_poses(void *data)
+{
+	struct rift_builder *rb = (struct rift_builder *)data;
+
+	cJSON *root = cJSON_CreateObject();
+	cJSON_AddNumberToObject(root, "version", 1);
+	cJSON *cams = cJSON_AddArrayToObject(root, "cameras");
+	for (size_t c = 0; c < rb->num_camera_serials; c++) {
+		struct xrt_pose pose;
+		bool concrete = false;
+		if (t_constellation_tracker_get_camera_pose(rb->constellation_tracker, 0, c, &pose, &concrete) < 0 ||
+		    !concrete || rb->camera_serials[c][0] == '\0') {
+			RIFT_WARN(rb, "Sensor %zu has no calibrated pose or serial: poses not saved", c);
+			cJSON_Delete(root);
+			return;
+		}
+		cJSON *cam = cJSON_CreateObject();
+		cJSON_AddStringToObject(cam, "serial", rb->camera_serials[c]);
+		const double p[3] = {pose.position.x, pose.position.y, pose.position.z};
+		const double o[4] = {pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w};
+		cJSON_AddItemToObject(cam, "position", cJSON_CreateDoubleArray(p, 3));
+		cJSON_AddItemToObject(cam, "orientation", cJSON_CreateDoubleArray(o, 4));
+		cJSON_AddItemToArray(cams, cam);
+	}
+
+	char *text = cJSON_Print(root);
+	cJSON_Delete(root);
+	FILE *f = u_file_open_file_in_config_dir_subpath("rift", RIFT_SENSOR_POSES_FILE, "w");
+	if (f == NULL || text == NULL) {
+		RIFT_WARN(rb, "Could not write ~/.config/monado/rift/" RIFT_SENSOR_POSES_FILE);
+	} else {
+		fputs(text, f);
+		RIFT_INFO(rb, "Sensor poses saved: the next start skips the calibration");
+	}
+	if (f != NULL) {
+		fclose(f);
+	}
+	cJSON_free(text);
+}
+#endif
+
+#ifdef XRT_BUILD_DRIVER_RIFT_SENSOR
 /*!
  * XRT_DEVICE_FEATURE_OPTICAL_TRACKING going into use (a session runs) or out of it (none does): with
  * RIFT_PROBER_TRACKING_ON_DEMAND the sensors' frames reach the blob detection and the constellation tracker only
@@ -567,14 +684,22 @@ rift_open_system_impl(struct xrt_builder *xb,
 			struct t_camera_calibration calibration;
 			rift_sensor_get_calibration(sensor, &calibration);
 
+			rb->camera_serials[mosaic->num_cameras] = rift_sensor_get_serial(sensor);
 			mosaic->cameras[mosaic->num_cameras++] = (struct t_constellation_tracker_camera){
 			    .calibration = calibration,
 			    .has_concrete_pose = false,
 			    .pose_in_origin = XRT_POSE_IDENTITY,
 			};
+			rb->num_camera_serials = mosaic->num_cameras;
 
 			RIFT_DEBUG(rb, "Rift sensor %u added to constellation tracker at index %zu", i,
 			           mosaic->num_cameras - 1);
+		}
+
+		// Sensors calibrated before keep their poses; otherwise the tracker calibrates and we save the result.
+		if (!rift_load_sensor_poses(rb, mosaic)) {
+			constellation_tracker_params.calibrated_callback = rift_save_sensor_poses;
+			constellation_tracker_params.calibrated_callback_data = rb;
 		}
 
 		ret = t_constellation_tracker_create(xfctx, &constellation_tracker_params, &rb->constellation_tracker);

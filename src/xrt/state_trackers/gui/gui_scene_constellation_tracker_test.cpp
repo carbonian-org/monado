@@ -116,6 +116,8 @@ public: // Methods
 		    .flags = T_CONSTELLATION_TRACKER_FLAGS_DETERMINISTIC,
 		    .mosaics = {},
 		    .num_mosaics = static_cast<size_t>(this->dataset.mosaics.size()),
+		    .calibrated_callback = nullptr,
+		    .calibrated_callback_data = nullptr,
 		};
 
 		for (size_t i = 0; i < this->dataset.mosaics.size(); i++) {

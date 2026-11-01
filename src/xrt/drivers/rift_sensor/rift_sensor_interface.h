@@ -49,5 +49,9 @@ rift_sensor_get_variant(struct rift_sensor *sensor);
 void
 rift_sensor_get_calibration(struct rift_sensor *sensor, struct t_camera_calibration *out_calibration);
 
+//! The sensor's USB serial number ("" when it has none): stable, it keys the sensor's saved pose.
+const char *
+rift_sensor_get_serial(struct rift_sensor *sensor);
+
 void
 rift_sensor_setup_frame_timestamp_callback(struct rift_sensor *sensor, struct rift_hmd *hmd);
