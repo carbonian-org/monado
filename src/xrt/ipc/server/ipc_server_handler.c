@@ -475,6 +475,29 @@ ipc_handle_session_request_exit(volatile struct ipc_client_state *ics)
 	return xrt_session_request_exit(ics->xs);
 }
 
+/*!
+ * A client's session counts as a user of the system's optical tracking while it runs: the system may stream and
+ * track only while some session does (@ref XRT_DEVICE_FEATURE_OPTICAL_TRACKING). Marked in device_feature_used,
+ * so a client that goes away without ending its session gives it back in the usual cleanup.
+ */
+static void
+session_uses_optical_tracking(volatile struct ipc_client_state *ics, bool use)
+{
+	const enum xrt_device_feature_type type = XRT_DEVICE_FEATURE_OPTICAL_TRACKING;
+
+	if (ics->device_feature_used[type] == use) {
+		return;
+	}
+
+	xrt_result_t xret = use ? xrt_system_devices_feature_inc(ics->server->xsysd, type)
+	                        : xrt_system_devices_feature_dec(ics->server->xsysd, type);
+	if (xret == XRT_SUCCESS) {
+		ics->device_feature_used[type] = use;
+	} else if (xret != XRT_ERROR_FEATURE_NOT_SUPPORTED && xret != XRT_ERROR_NOT_IMPLEMENTED) {
+		IPC_WARN(ics->server, "Optical tracking %s failed: %d", use ? "in use" : "out of use", xret);
+	}
+}
+
 xrt_result_t
 ipc_handle_session_begin(volatile struct ipc_client_state *ics)
 {
@@ -507,7 +530,12 @@ ipc_handle_session_begin(volatile struct ipc_client_state *ics)
 	    .android_face_tracking_enabled = ics->client_state.info.android_face_tracking_enabled,
 	};
 
-	return xrt_comp_begin_session(ics->xc, &begin_session_info);
+	xrt_result_t xret = xrt_comp_begin_session(ics->xc, &begin_session_info);
+	if (xret == XRT_SUCCESS) {
+		session_uses_optical_tracking(ics, true);
+	}
+
+	return xret;
 }
 
 xrt_result_t
@@ -525,6 +553,8 @@ ipc_handle_session_end(volatile struct ipc_client_state *ics)
 		return XRT_ERROR_IPC_COMPOSITOR_NOT_CREATED;
 	}
 
+	session_uses_optical_tracking(ics, false);
+
 	return xrt_comp_end_session(ics->xc);
 }
 
@@ -537,6 +567,9 @@ ipc_handle_session_destroy(volatile struct ipc_client_state *ics)
 	if (ics->xs == NULL) {
 		return XRT_ERROR_IPC_SESSION_NOT_CREATED;
 	}
+
+	// A session destroyed while running (no end first) gives its optical tracking back too.
+	session_uses_optical_tracking(ics, false);
 
 	ipc_server_client_destroy_session_and_compositor(ics);
 

@@ -65,6 +65,7 @@ DEBUG_GET_ONCE_BOOL_OPTION(rift_use_firmware_distortion, "RIFT_USE_FIRMWARE_DIST
 DEBUG_GET_ONCE_BOOL_OPTION(rift_power_override, "RIFT_POWER_OVERRIDE", false)
 DEBUG_GET_ONCE_FLOAT_OPTION(rift_startup_wait_time, "RIFT_STARTUP_WAIT_TIME", 5.0f)
 DEBUG_GET_ONCE_BOOL_OPTION(rift_enable_back_strap_leds, "RIFT_ENABLE_BACK_STRAP_LEDS", false)
+DEBUG_GET_ONCE_BOOL_OPTION(rift_touch_create_early, "RIFT_TOUCH_CREATE_EARLY", true)
 
 //! LEDs further behind the origin than this, along the device's backward (+Z) axis, are considered part of the back
 //! strap and disabled by @ref rift_upload_back_strap_disable_pattern.
@@ -1331,6 +1332,12 @@ rift_devices_create(struct os_hid_device *hmd_dev,
 	hmd->device_count = 0;
 
 	if (hmd->radio_dev != NULL) {
+		// Both Touch controllers exist from the start, awake or not: one that wakes after the startup wait
+		// would otherwise never join the system's devices (they are static roles).
+		if (debug_get_bool_option_rift_touch_create_early()) {
+			rift_radio_create_touch_controllers(hmd);
+		}
+
 		result = os_thread_helper_init(&hmd->radio_state.thread);
 
 		if (result < 0) {

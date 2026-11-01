@@ -28,6 +28,7 @@
 #include "util/u_builder_search.h"
 
 #include "target_builder_helpers.h"
+#include "b_system_devices.h"
 
 #include "rift/rift_interface.h"
 
@@ -68,6 +69,10 @@ struct rift_builder
 	struct u_sink_debug *blobwatch_debug_sinks;
 
 	struct t_constellation_tracker *constellation_tracker;
+
+	//! One per streaming sensor, between its frame server and the tracker: closed while no session tracks.
+	struct u_sink_gate **tracking_gates;
+	size_t num_tracking_gates;
 #endif
 
 #ifdef XRT_BUILD_DRIVER_PSSENSE
@@ -97,11 +102,13 @@ rift_builder(struct xrt_builder *xb)
 DEBUG_GET_ONCE_LOG_OPTION(rift_log, "RIFT_LOG", U_LOGGING_WARN)
 DEBUG_GET_ONCE_BOOL_OPTION(rift_prober_enable, "RIFT_PROBER_ENABLE", DEFAULT_ENABLE)
 DEBUG_GET_ONCE_BOOL_OPTION(rift_prober_constellation_tracking, "RIFT_PROBER_CONSTELLATION_TRACKING", false)
+DEBUG_GET_ONCE_BOOL_OPTION(rift_prober_tracking_on_demand, "RIFT_PROBER_TRACKING_ON_DEMAND", false)
 
 #undef DEFAULT_ENABLE
 
 #define RIFT_ERROR(p, ...) U_LOG_IFL_E(p->log_level, __VA_ARGS__)
 #define RIFT_WARN(p, ...) U_LOG_IFL_W(p->log_level, __VA_ARGS__)
+#define RIFT_INFO(p, ...) U_LOG_IFL_I(p->log_level, __VA_ARGS__)
 #define RIFT_DEBUG(p, ...) U_LOG_IFL_D(p->log_level, __VA_ARGS__)
 
 static const char *driver_list[] = {
@@ -358,6 +365,28 @@ add_devices_to_constellation_tracker(struct rift_builder *rb)
 #endif
 }
 
+#ifdef XRT_BUILD_DRIVER_RIFT_SENSOR
+/*!
+ * XRT_DEVICE_FEATURE_OPTICAL_TRACKING going into use (a session runs) or out of it (none does): with
+ * RIFT_PROBER_TRACKING_ON_DEMAND the sensors' frames reach the blob detection and the constellation tracker only
+ * while it is in use, so an idle service costs next to nothing. The sensors keep streaming (stopping them would
+ * free frames still held downstream).
+ */
+static xrt_result_t
+rift_optical_tracking_in_use(void *data, enum xrt_device_feature_type type, bool in_use)
+{
+	struct rift_builder *rb = (struct rift_builder *)data;
+
+	for (size_t i = 0; i < rb->num_tracking_gates; i++) {
+		u_sink_gate_set_open(rb->tracking_gates[i], in_use);
+	}
+	RIFT_INFO(rb, "Optical tracking %s (%zu sensors)", in_use ? "on: a session runs" : "idle: no session",
+	          rb->num_tracking_gates);
+
+	return XRT_SUCCESS;
+}
+#endif
+
 static xrt_result_t
 rift_open_system_impl(struct xrt_builder *xb,
                       cJSON *config,
@@ -509,6 +538,8 @@ rift_open_system_impl(struct xrt_builder *xb,
 		}
 
 		rb->blobwatches = U_TYPED_ARRAY_CALLOC(struct t_blobwatch *, sensor_count);
+		rb->tracking_gates = U_TYPED_ARRAY_CALLOC(struct u_sink_gate *, sensor_count);
+		const bool on_demand = debug_get_bool_option_rift_prober_tracking_on_demand();
 		rb->blobwatch_debug_sinks = U_TYPED_ARRAY_CALLOC(struct u_sink_debug, sensor_count);
 
 		struct t_constellation_tracker_params constellation_tracker_params = {
@@ -594,6 +625,11 @@ rift_open_system_impl(struct xrt_builder *xb,
 				continue;
 			}
 
+			// Frames reach the queue only while tracking is in use (always, without on demand).
+			u_sink_gate_create(xfctx, frame_sink, !on_demand, &rb->tracking_gates[rb->num_tracking_gates],
+			                   &frame_sink);
+			rb->num_tracking_gates++;
+
 			struct xrt_fs *fs = rift_sensor_get_frame_server(sensor);
 
 			xret = xrt_fs_stream_start(fs, frame_sink, XRT_FS_CAPTURE_TYPE_TRACKING, 0);
@@ -614,6 +650,13 @@ rift_open_system_impl(struct xrt_builder *xb,
 			if (ret != 0) {
 				RIFT_WARN(rb, "Rift sensor context exposure sync enable failed with code %d", ret);
 			}
+		}
+
+		if (on_demand && rb->num_tracking_gates > 0) {
+			struct b_system_devices_static *bsysds = b_system_devices_static(xsysd);
+			bsysds->feature_callback = rift_optical_tracking_in_use;
+			bsysds->feature_callback_data = rb;
+			RIFT_INFO(rb, "Optical tracking on demand: idle until a session runs");
 		}
 	}
 #endif
@@ -649,6 +692,10 @@ rift_destroy(struct xrt_builder *xb)
 		free(rb->blobwatch_debug_sinks);
 		rb->blobwatch_debug_sinks = NULL;
 	}
+
+	// The gates themselves are frame nodes, destroyed with the frame context.
+	free(rb->tracking_gates);
+	rb->tracking_gates = NULL;
 
 	if (rb->blobwatches) {
 		// @note The blobwatches are freed when their frame nodes are destroyed, so we don't need to destroy

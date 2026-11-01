@@ -238,6 +238,7 @@ add_library(
 	u_sink_deinterleaver.c
 	u_sink_queue.c
 	u_sink_simple_queue.c
+	u_sink_gate.c
 	u_sink_quirk.c
 	u_sink_split.c
 	u_sink_stereo_sbs_split.c
