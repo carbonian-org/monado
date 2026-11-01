@@ -17,6 +17,10 @@
 #include "util/u_trace_marker.h"
 
 #include "server/ipc_server.h"
+
+#include <sys/wait.h>
+#include <unistd.h>
+#include <stdlib.h>
 #include "server/ipc_server_handle_helpers.h"
 #include "server/ipc_server_objects.h"
 #include "ipc_server_generated.h"
@@ -480,9 +484,49 @@ ipc_handle_session_request_exit(volatile struct ipc_client_state *ics)
  * track only while some session does (@ref XRT_DEVICE_FEATURE_OPTICAL_TRACKING). Marked in device_feature_used,
  * so a client that goes away without ending its session gives it back in the usual cleanup.
  */
+//! Runs XRT_SESSION_HOOK with @p arg, detached (a double fork: nothing to reap, nothing waited for).
+static void
+run_session_hook(struct ipc_server *s, const char *arg)
+{
+	const char *hook = getenv("XRT_SESSION_HOOK");
+	if (hook == NULL || hook[0] == '\0') {
+		return;
+	}
+	char cmd[512];
+	snprintf(cmd, sizeof(cmd), "%s %s", hook, arg);
+	IPC_INFO(s, "Session hook: %s", cmd);
+	pid_t pid = fork();
+	if (pid == 0) {
+		if (fork() == 0) {
+			execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+		}
+		_exit(0);
+	}
+	if (pid > 0) {
+		waitpid(pid, NULL, 0);
+	}
+}
+
+void
+ipc_server_session_activity(volatile struct ipc_client_state *ics, bool running)
+{
+	if (ics->session_counted == running) {
+		return;
+	}
+	ics->session_counted = running;
+	int32_t now = __atomic_add_fetch(&ics->server->sessions_running, running ? 1 : -1, __ATOMIC_SEQ_CST);
+	if (running && now == 1) {
+		run_session_hook(ics->server, "on");
+	} else if (!running && now == 0) {
+		run_session_hook(ics->server, "off");
+	}
+}
+
 static void
 session_uses_optical_tracking(volatile struct ipc_client_state *ics, bool use)
 {
+	ipc_server_session_activity(ics, use);
+
 	const enum xrt_device_feature_type type = XRT_DEVICE_FEATURE_OPTICAL_TRACKING;
 
 	if (ics->device_feature_used[type] == use) {

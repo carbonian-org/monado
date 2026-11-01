@@ -154,6 +154,9 @@ common_shutdown(volatile struct ipc_client_state *ics)
 	}
 
 	// Make a still in use device features as no longer used.
+	// A client gone with its session running: no longer counted (the session hook may say "off").
+	ipc_server_session_activity(ics, false);
+
 	for (uint32_t i = 0; i < ARRAY_SIZE(ics->device_feature_used); i++) {
 		bool used = ics->device_feature_used[i];
 		if (!used) {

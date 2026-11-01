@@ -204,6 +204,9 @@ struct ipc_client_state
 	//! Which of the device features is the client using.
 	bool device_feature_used[XRT_DEVICE_FEATURE_MAX_ENUM];
 
+	//! Whether this client's running session is counted in the server's running sessions (the session hook).
+	bool session_counted;
+
 	//! Socket fd used for client comms
 	struct ipc_message_channel imc;
 
@@ -393,6 +396,12 @@ ipc_server_mainloop_poll(struct ipc_server *vs, struct ipc_server_mainloop *ml);
  */
 struct ipc_server
 {
+	/*!
+	 * Sessions running across all clients (carbonian): the first to begin and the last to end call
+	 * XRT_SESSION_HOOK with "on" or "off" (carbonian-vr: "carbonian-ctl vr", the desktop slows down meanwhile).
+	 */
+	int32_t sessions_running;
+
 	struct xrt_instance *xinst;
 
 	//! Handle for the current process, e.g. pidfile on linux
@@ -659,6 +668,13 @@ get_ism_handle(volatile struct ipc_client_state *ics)
 {
 	return ics->ism_handle;
 }
+
+
+/*!
+ * Counts a client's session as running or not; the first running and the last ending call XRT_SESSION_HOOK.
+ */
+void
+ipc_server_session_activity(volatile struct ipc_client_state *ics, bool running);
 
 #ifdef __cplusplus
 }
