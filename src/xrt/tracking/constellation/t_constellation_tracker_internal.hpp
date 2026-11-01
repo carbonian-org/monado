@@ -391,8 +391,8 @@ public: // Fields
 	//! The timestamp of the last optical pose (0: never), readable without data_lock.
 	std::atomic<int64_t> last_seen_ns{0};
 
-	//! When this device's last deep (brute force) search started, for its rate limit; per camera index.
-	std::atomic<int64_t> last_deep_search_ns[CT_DEEP_SEARCH_CAMERA_SLOTS]{};
+	//! When this device may be deep (brute force) searched again, per camera index (rate limit, time budget).
+	std::atomic<int64_t> next_deep_search_ns[CT_DEEP_SEARCH_CAMERA_SLOTS]{};
 
 	//! The owner tracker, so we can retrieve it from the IMU sink callback
 	ConstellationTracker *tracker;

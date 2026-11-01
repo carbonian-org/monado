@@ -673,15 +673,15 @@ Camera::processSampleSlow(CameraSample &sample)
 			// per camera (10: found again within ~100 ms), not on every frame: the deep search is the
 			// tracker's only expensive part, and unbounded it kept a CPU per camera busy while anything was
 			// out of view.
-			if ((search_flags & CS_FLAG_DEEP_SEARCH) != 0) {
-				int64_t hz = debug_get_num_option_constellation_tracker_deep_search_hz();
-				size_t ci = this->index < CT_DEEP_SEARCH_CAMERA_SLOTS ? this->index : 0;
-				int64_t last = device->last_deep_search_ns[ci].load();
-				if (hz > 0 && last != 0 && sample.timestamp_ns - last < U_TIME_1S_IN_NS / hz) {
-					continue;
-				}
-				device->last_deep_search_ns[ci].store(sample.timestamp_ns);
+			// A time budget on top: after a deep search that took T, the next one (this device, this camera)
+			// waits at least 4 T, so deep searching stays under ~20% of a CPU per camera however crowded the
+			// image (with hands at the face, 60 blobs, one took 100-180 ms and two cameras sat at 95%).
+			size_t ci = this->index < CT_DEEP_SEARCH_CAMERA_SLOTS ? this->index : 0;
+			const bool deep = (search_flags & CS_FLAG_DEEP_SEARCH) != 0;
+			if (deep && sample.timestamp_ns < device->next_deep_search_ns[ci].load()) {
+				continue;
 			}
+			const int64_t search_start_ns = os_monotonic_get_ns();
 
 			search_flags = (correspondence_search_flags)(search_flags | CS_FLAG_STOP_FOR_STRONG_MATCH);
 
@@ -750,6 +750,12 @@ Camera::processSampleSlow(CameraSample &sample)
 			    &cv_camera_gravity_vector,                         //
 			    device->gravity_error_rad,                         //
 			    &score);                                           //
+			if (deep) {
+				int64_t hz = debug_get_num_option_constellation_tracker_deep_search_hz();
+				int64_t took_ns = os_monotonic_get_ns() - search_start_ns;
+				int64_t wait_ns = std::max<int64_t>(hz > 0 ? U_TIME_1S_IN_NS / hz : 0, 4 * took_ns);
+				device->next_deep_search_ns[ci].store(sample.timestamp_ns + wait_ns);
+			}
 			if (found_pose) {
 				this->pushPose(sample,         //
 				               device_state,   //
