@@ -732,6 +732,24 @@ struct rift_touch_controller_input_state
  *
  * @implements xrt_device
  */
+/*!
+ * Holds a device's position while no camera sees it (RIFT_HOLD_LOST_POSITION, on): between optical poses the
+ * tracker's position is the IMU integrated twice, which drifts away within a second or two, and a seated user's
+ * head or hand does not travel. The orientation keeps coming from the IMU (it does not drift like that). When a
+ * camera finds the device again the position glides to it instead of jumping.
+ */
+struct rift_lost_hold
+{
+	bool holding;
+	struct xrt_vec3 held;
+	bool blending;
+	int64_t blend_start_ns;
+	struct xrt_vec3 blend_from;
+};
+
+void
+rift_lost_hold_apply(struct rift_lost_hold *hold, struct xrt_space_relation *relation, int64_t last_seen_ns);
+
 struct rift_touch_controller
 {
 	struct xrt_device base;
@@ -745,6 +763,9 @@ struct rift_touch_controller
 
 	//! When (os_monotonic) its last IMU sample arrived: older than RIFT_TOUCH_STALE_NS, it is asleep or lost.
 	int64_t last_imu_receive_ns;
+
+	//! Position held while no camera sees it.
+	struct rift_lost_hold lost_hold;
 
 	//! Whether the tracker was told this controller is inactive (asleep: no IMU), so it is not searched for.
 	bool tracker_inactive;
@@ -957,6 +978,9 @@ struct rift_hmd
 	uint64_t exposure_history_pushed;
 
 	struct m_imu_3dof fusion;
+
+	//! Position held while no camera sees the headset.
+	struct rift_lost_hold lost_hold;
 
 	//! Raw IMU samples to a CSV, with RIFT_IMU_RECORD_DIR (@ref rift_imu_record_open); NULL otherwise.
 	FILE *imu_record;

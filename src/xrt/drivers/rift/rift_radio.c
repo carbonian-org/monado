@@ -263,6 +263,10 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 					relation->pose.position = controller->last_good_relation.pose.position;
 					relation->relation_flags |= XRT_SPACE_RELATION_POSITION_VALID_BIT;
 				}
+				// No camera has seen it for a while: hold the position (the IMU alone drifts it away).
+				rift_lost_hold_apply(&controller->lost_hold, relation,
+				                     t_constellation_tracker_get_last_seen_ns(
+				                         controller->constellation_tracker, controller->constellation_device_id));
 				// The orientation is the IMU's, in the tracker's frame (once the offset is known).
 				touch_apply_world_offset(controller, &imu_q, &relation->pose.orientation);
 				relation->angular_velocity = ang_vel;

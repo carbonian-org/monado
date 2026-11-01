@@ -388,6 +388,9 @@ public: // Fields
 	 */
 	std::atomic<bool> active{true};
 
+	//! The timestamp of the last optical pose (0: never), readable without data_lock.
+	std::atomic<int64_t> last_seen_ns{0};
+
 	//! When this device's last deep (brute force) search started, for its rate limit; per camera index.
 	std::atomic<int64_t> last_deep_search_ns[CT_DEEP_SEARCH_CAMERA_SLOTS]{};
 

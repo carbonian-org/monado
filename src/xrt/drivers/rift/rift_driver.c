@@ -68,6 +68,12 @@ DEBUG_GET_ONCE_BOOL_OPTION(rift_enable_back_strap_leds, "RIFT_ENABLE_BACK_STRAP_
 DEBUG_GET_ONCE_BOOL_OPTION(rift_touch_create_early, "RIFT_TOUCH_CREATE_EARLY", true)
 DEBUG_GET_ONCE_FLOAT_OPTION(rift_hmd_max_speed, "RIFT_HMD_MAX_SPEED", 3.0f)
 DEBUG_GET_ONCE_OPTION(rift_imu_record_dir, "RIFT_IMU_RECORD_DIR", NULL)
+DEBUG_GET_ONCE_BOOL_OPTION(rift_hold_lost_position, "RIFT_HOLD_LOST_POSITION", true)
+
+//! How long without an optical pose before the position is held.
+#define RIFT_LOST_HOLD_AFTER_NS (100 * U_TIME_1MS_IN_NS)
+//! How long the position takes to glide back once the device is seen again.
+#define RIFT_LOST_BLEND_NS (250 * U_TIME_1MS_IN_NS)
 
 //! LEDs further behind the origin than this, along the device's backward (+Z) axis, are considered part of the back
 //! strap and disabled by @ref rift_upload_back_strap_disable_pattern.
@@ -569,6 +575,50 @@ rift_upload_back_strap_disable_pattern(struct rift_hmd *hmd)
 	return 0;
 }
 
+void
+rift_lost_hold_apply(struct rift_lost_hold *hold, struct xrt_space_relation *relation, int64_t last_seen_ns)
+{
+	if (!debug_get_bool_option_rift_hold_lost_position() ||
+	    (relation->relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT) == 0 || last_seen_ns == 0) {
+		return;
+	}
+	int64_t now_ns = (int64_t)os_monotonic_get_ns();
+	bool lost = now_ns - last_seen_ns > RIFT_LOST_HOLD_AFTER_NS;
+
+	if (lost) {
+		if (!hold->holding) {
+			hold->holding = true;
+			hold->blending = false;
+			hold->held = relation->pose.position;
+		}
+		relation->pose.position = hold->held;
+		relation->linear_velocity = (struct xrt_vec3)XRT_VEC3_ZERO;
+		relation->relation_flags = (enum xrt_space_relation_flags)(
+		    relation->relation_flags &
+		    ~(XRT_SPACE_RELATION_POSITION_TRACKED_BIT | XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT));
+		return;
+	}
+
+	if (hold->holding) {
+		hold->holding = false;
+		hold->blending = true;
+		hold->blend_start_ns = now_ns;
+		hold->blend_from = hold->held;
+	}
+	if (hold->blending) {
+		float a = (float)(now_ns - hold->blend_start_ns) / (float)RIFT_LOST_BLEND_NS;
+		if (a >= 1.0f) {
+			hold->blending = false;
+		} else {
+			float s = a * a * (3.0f - 2.0f * a); // smoothstep
+			struct xrt_vec3 to = relation->pose.position;
+			relation->pose.position.x = hold->blend_from.x + (to.x - hold->blend_from.x) * s;
+			relation->pose.position.y = hold->blend_from.y + (to.y - hold->blend_from.y) * s;
+			relation->pose.position.z = hold->blend_from.z + (to.z - hold->blend_from.z) * s;
+		}
+	}
+}
+
 static void
 get_raw_pose(struct rift_hmd *hmd, timepoint_ns when_ns, struct xrt_relation_chain *xrc)
 {
@@ -602,6 +652,10 @@ get_raw_pose(struct rift_hmd *hmd, timepoint_ns when_ns, struct xrt_relation_cha
 				    relation.relation_flags & ~(XRT_SPACE_RELATION_POSITION_TRACKED_BIT));
 			}
 		}
+
+		rift_lost_hold_apply(&hmd->lost_hold, &relation,
+		                     t_constellation_tracker_get_last_seen_ns(hmd->constellation_tracker,
+		                                                              hmd->constellation_device_id));
 	}
 
 	// Fallback to 3dof

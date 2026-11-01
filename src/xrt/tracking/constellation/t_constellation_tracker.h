@@ -134,6 +134,14 @@ int
 t_constellation_tracker_remove_device(struct t_constellation_tracker *tracker, t_constellation_device_id_t device);
 
 /*!
+ * When the device was last found by a camera (the sample's timestamp, monotonic ns), or 0 if never.
+ * Between optical poses the tracker's pose is the IMU's integration, which drifts: a driver can hold the
+ * position past a while without one (a seated user's head does not travel).
+ */
+int64_t
+t_constellation_tracker_get_last_seen_ns(struct t_constellation_tracker *tracker, t_constellation_device_id_t device);
+
+/*!
  * Tells the tracker whether a device can be seen at all (a controller awake, sending IMU samples): inactive
  * devices are not searched for. Devices start active.
  */

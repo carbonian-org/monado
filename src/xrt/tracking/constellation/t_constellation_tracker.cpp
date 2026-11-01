@@ -1133,6 +1133,7 @@ Camera::pushPose(CameraSample &camera_sample,
 
 		device->locked_data.last_known_pose =
 		    DeviceLastPose(Txr_world_device.value(), Tcv_cam_device, camera_sample.timestamp_ns);
+		device->last_seen_ns.store(camera_sample.timestamp_ns, std::memory_order_relaxed);
 	}
 
 	CT_DEBUG(tracker, "Found pose for device %d", device->id);
@@ -1778,6 +1779,21 @@ t_constellation_tracker_get_camera_pose(t_constellation_tracker *raw_tracker,
 	*out_pose = camera->locked_data.Txr_origin_cam;
 	*out_concrete = camera->locked_data.has_concrete_pose;
 
+	return 0;
+}
+
+int64_t
+t_constellation_tracker_get_last_seen_ns(t_constellation_tracker *raw_tracker, t_constellation_device_id_t device_id)
+{
+	ConstellationTracker *tracker = ConstellationTracker::Get(raw_tracker);
+	std::shared_lock lock(tracker->device_lock);
+	for (const auto &device : tracker->devices) {
+		if (device->id == device_id) {
+			// An atomic, not data_lock: asked a few hundred times a second, it must not contend with the
+			// camera threads writing poses.
+			return device->last_seen_ns.load(std::memory_order_relaxed);
+		}
+	}
 	return 0;
 }
 
