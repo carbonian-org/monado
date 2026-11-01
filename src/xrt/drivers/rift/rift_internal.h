@@ -1023,6 +1023,14 @@ rift_remote_from_node(struct xrt_frame_node *node)
 	return (struct rift_remote *)container_of(node, struct rift_remote, node);
 }
 
+/*!
+ * Adds a Touch controller to the HMD's constellation tracker once its calibration (the LED model) is read:
+ * at tracker creation for the controllers that are ready, later from the radio for one that wakes up after.
+ * A no-op without a tracker, when already added, or before the calibration. Call with hmd->device_mutex held.
+ */
+int
+rift_touch_controller_add_to_constellation(struct rift_hmd *hmd, struct rift_touch_controller *controller);
+
 static inline size_t
 rift_radio_device_type_to_touch_index(enum rift_radio_device_type device_type)
 {

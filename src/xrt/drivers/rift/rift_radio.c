@@ -1121,6 +1121,15 @@ rift_radio_handle_read(struct rift_hmd *hmd)
 				break;
 			}
 
+			// The LED model has arrived: a controller that woke after the tracker was made joins it now.
+			// Under the device mutex, which the tracker's creation holds while it adds the ready ones: both
+			// paths otherwise saw "not added" at once and added the same controller twice.
+			if (!controller->use_constellation) {
+				os_mutex_lock(&hmd->device_mutex);
+				rift_touch_controller_add_to_constellation(hmd, controller);
+				os_mutex_unlock(&hmd->device_mutex);
+			}
+
 			rift_touch_controller_handle_radio_input_report(hmd, controller, message, receive_ns);
 
 			break;

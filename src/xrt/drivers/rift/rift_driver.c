@@ -1497,40 +1497,49 @@ rift_add_to_constellation_tracker(struct rift_hmd *hmd, struct t_constellation_t
 	// Mark that we're using constellation poses now
 	hmd->use_constellation_poses = true;
 
+	// Touch controllers whose calibration (their LED model) has arrived join now; the others join when it
+	// does (rift_touch_controller_add_to_constellation, from the radio).
 	os_mutex_lock(&hmd->device_mutex);
 	for (int i = 0; i < RADIO_STATE_TOUCH_CONTROLLERS_LEN; ++i) {
-
-		// just add controllers to constellation tracker
-		if (hmd->radio_state.touch_controllers[i] == NULL ||
-		    hmd->radio_state.touch_controllers[i]->device_type == RIFT_RADIO_DEVICE_TRACKED_OBJECT) {
-			continue;
-		}
-
 		struct rift_touch_controller *controller = hmd->radio_state.touch_controllers[i];
-		if (!controller->input.calibration_read) {
-			continue;
+		if (controller != NULL) {
+			rift_touch_controller_add_to_constellation(hmd, controller);
 		}
-
-		struct t_constellation_tracker_device_params controller_params = {
-		    .led_model = controller->input.calibration.led_model,
-		};
-
-		controller->constellation_tracker = tracker;
-
-		ret = t_constellation_tracker_add_device(tracker, &controller_params, &controller->constellation_device,
-		                                         &controller->constellation_device_id);
-		if (ret < 0) {
-			HMD_ERROR(hmd, "Failed to add Oculus Touch controller to constellation tracker, reason %d",
-			          ret);
-			continue;
-		}
-
-		controller->base.tracking_origin = tracking_origin;
-		controller->constellation_imu_sink = controller_params.imu_sink;
-
-		controller->use_constellation = true;
 	}
 	os_mutex_unlock(&hmd->device_mutex);
+
+	return 0;
+}
+
+int
+rift_touch_controller_add_to_constellation(struct rift_hmd *hmd, struct rift_touch_controller *controller)
+{
+	struct t_constellation_tracker *tracker = hmd->constellation_tracker;
+
+	if (tracker == NULL || controller->use_constellation ||
+	    controller->device_type == RIFT_RADIO_DEVICE_TRACKED_OBJECT || !controller->input.calibration_read) {
+		return 0;
+	}
+
+	struct t_constellation_tracker_device_params controller_params = {
+	    .led_model = controller->input.calibration.led_model,
+	};
+
+	controller->constellation_tracker = tracker;
+
+	int ret = t_constellation_tracker_add_device(tracker, &controller_params, &controller->constellation_device,
+	                                             &controller->constellation_device_id);
+	if (ret < 0) {
+		HMD_ERROR(hmd, "Failed to add Oculus Touch controller to constellation tracker, reason %d", ret);
+		controller->constellation_tracker = NULL;
+		return ret;
+	}
+
+	controller->base.tracking_origin = t_constellation_tracker_get_tracking_origin(tracker);
+	controller->constellation_imu_sink = controller_params.imu_sink;
+	controller->use_constellation = true;
+
+	HMD_INFO(hmd, "Oculus Touch (device type %d) added to the constellation tracker", controller->device_type);
 
 	return 0;
 }
