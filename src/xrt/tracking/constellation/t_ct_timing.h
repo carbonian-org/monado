@@ -31,6 +31,7 @@ enum ct_timing_stage
 	CT_TIMING_FAST,             //!< the fast thread on one sample
 	CT_TIMING_SLOW,             //!< the slow thread (full search) on one sample
 	CT_TIMING_FRAME_AGE_POSE,   //!< frame age when a pose from it reaches the fusion
+	CT_TIMING_FUSION_SOLVE,     //!< one sensor fusion solve (Ceres)
 	CT_TIMING_COUNT,
 };
 
@@ -92,7 +93,7 @@ ct_timing_add(enum ct_timing_stage stage, int64_t duration_ns)
 	}
 
 	static const char *names[CT_TIMING_COUNT] = {
-	    "blobwatch", "frame age at blobs", "fast thread", "slow thread", "frame age at pose",
+	    "blobwatch", "frame age at blobs", "fast thread", "slow thread", "frame age at pose", "fusion solve",
 	};
 
 	os_mutex_lock(&t->mutex);

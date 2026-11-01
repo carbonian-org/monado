@@ -120,6 +120,7 @@ collect_devices_nearest_first(ConstellationTracker *tracker,
 extern "C" void *
 run_room_calibration_func(void *ptr)
 {
+	os_thread_name_self("CT rig calib");
 	ConstellationTracker *tracker = static_cast<ConstellationTracker *>(ptr);
 	auto &calib = tracker->rig_calibration;
 
@@ -1573,6 +1574,10 @@ constellation_tracker_camera_slow_thread(void *ptr)
 {
 	Camera *camera = (Camera *)ptr;
 
+	char name[16];
+	snprintf(name, sizeof(name), "CT slow cam%zu", camera->index);
+	os_thread_name_self(name);
+
 	os_thread_helper_lock(&camera->slow_processing_thread);
 	while (os_thread_helper_is_running_locked(&camera->slow_processing_thread)) {
 		os_thread_helper_wait_locked(&camera->slow_processing_thread);
@@ -1599,6 +1604,10 @@ void *
 constellation_tracker_camera_fast_thread(void *ptr)
 {
 	Camera *camera = (Camera *)ptr;
+
+	char name[16];
+	snprintf(name, sizeof(name), "CT fast cam%zu", camera->index);
+	os_thread_name_self(name);
 
 	os_thread_helper_lock(&camera->fast_processing_thread);
 	while (os_thread_helper_is_running_locked(&camera->fast_processing_thread)) {

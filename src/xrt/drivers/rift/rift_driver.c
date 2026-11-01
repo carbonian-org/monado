@@ -325,6 +325,7 @@ static void *
 rift_sensor_thread(void *ptr)
 {
 	U_TRACE_SET_THREAD_NAME("Rift sensor thread");
+	os_thread_name_self("Rift HMD IMU");
 
 	struct rift_hmd *hmd = (struct rift_hmd *)ptr;
 

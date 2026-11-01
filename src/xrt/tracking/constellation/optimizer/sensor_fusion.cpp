@@ -14,6 +14,8 @@
 
 #include "internal_math.hpp"
 #include "sensor_fusion.hpp"
+#include "util/u_debug.h"
+#include "constellation/t_ct_timing.h"
 
 #ifdef XRT_FEATURE_RERUN
 #include "sensor_fusion_rerun.hpp"
@@ -1205,6 +1207,8 @@ extern "C" void *
 thread_runner(void *ptr)
 {
 	SensorFusion *fusion = static_cast<SensorFusion *>(ptr);
+
+	os_thread_name_self("CT fusion");
 
 	std::vector<constellation::CameraSample> pending;
 	// Reserve the maximum amount of samples up front, so we don't keep allocating over time
@@ -2547,7 +2551,14 @@ SensorFusion::runFusionLocked()
 	 *
 	 * @todo This math fails when multiple fusion instances are running, fix that.
 	 */
-	options.num_threads = MAX(1, static_cast<int>(std::thread::hardware_concurrency()) - 2);
+	// CONSTELLATION_FUSION_THREADS (carbonian): the solves here are small; with a pool of cores - 2 threads
+	// (22 on 24 cores) Ceres woke every thread for each one: ~43000 context switches a second, most of the
+	// fusion's CPU spent in sync, not work. 0 keeps upstream's cores - 2.
+	{
+		static const int64_t threads = debug_get_num_option("CONSTELLATION_FUSION_THREADS", 1);
+		options.num_threads = threads > 0 ? static_cast<int>(threads)
+		                                  : MAX(1, static_cast<int>(std::thread::hardware_concurrency()) - 2);
+	}
 
 	// @todo Tune the solve exit tolerances to actual numbers.
 
@@ -2564,7 +2575,9 @@ SensorFusion::runFusionLocked()
 	}
 
 	ceres::Solver::Summary summary;
+	int64_t solve_start_ns = os_monotonic_get_ns();
 	ceres::Solve(options, &problem, &summary);
+	ct_timing_add(CT_TIMING_FUSION_SOLVE, os_monotonic_get_ns() - solve_start_ns);
 
 	// Check for invalid solve.
 	if (!summary.IsSolutionUsable()) {

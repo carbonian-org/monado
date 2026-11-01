@@ -380,7 +380,14 @@ static inline void
 os_thread_name_self(const char *name)
 {
 #ifdef OS_THREAD_HAVE_SETNAME
-	pthread_setname_np(pthread_self(), name);
+	// Linux takes 15 characters and refuses longer names outright (ERANGE): cut, so the thread is named.
+	char cut[16];
+	size_t i = 0;
+	for (; i < sizeof(cut) - 1 && name[i] != '\0'; i++) {
+		cut[i] = name[i];
+	}
+	cut[i] = '\0';
+	pthread_setname_np(pthread_self(), cut);
 #else
 	(void)name;
 #endif
