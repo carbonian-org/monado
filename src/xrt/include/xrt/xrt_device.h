@@ -265,6 +265,8 @@ enum xrt_device_feature_type
 	XRT_DEVICE_FEATURE_HAND_TRACKING_RIGHT,
 	XRT_DEVICE_FEATURE_EYE_TRACKING,
 	XRT_DEVICE_FEATURE_FACE_TRACKING,
+	//! Camera based (optical) tracking of the system's devices: a system may run it only while in use.
+	XRT_DEVICE_FEATURE_OPTICAL_TRACKING,
 	XRT_DEVICE_FEATURE_MAX_ENUM,
 };
 

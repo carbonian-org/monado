@@ -149,6 +149,28 @@ u_sink_quirk_create(struct xrt_frame_context *xfctx,
                     struct u_sink_quirk_params *params,
                     struct xrt_frame_sink **out_xfs);
 
+struct u_sink_gate;
+
+/*!
+ * @public @memberof xrt_frame_sink
+ * @see xrt_frame_context
+ * Passes frames on to @p downstream only while open (u_sink_gate_set_open): costly processing behind it goes
+ * idle while nothing needs it, the frame server keeps running and owning its frames.
+ */
+void
+u_sink_gate_create(struct xrt_frame_context *xfctx,
+                   struct xrt_frame_sink *downstream,
+                   bool open,
+                   struct u_sink_gate **out_gate,
+                   struct xrt_frame_sink **out_xfs);
+
+//! Opens (frames pass) or closes (frames are dropped) the gate; safe from any thread.
+void
+u_sink_gate_set_open(struct u_sink_gate *gate, bool open);
+
+bool
+u_sink_gate_is_open(struct u_sink_gate *gate);
+
 /*!
  * @public @memberof xrt_frame_sink
  * @see xrt_frame_context

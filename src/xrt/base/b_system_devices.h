@@ -113,6 +113,13 @@ struct b_system_devices_static
 
 	//! Tracks usage of device features.
 	struct xrt_reference feature_use[XRT_DEVICE_FEATURE_MAX_ENUM];
+
+	/*!
+	 * Called when a feature that no single device owns (@ref XRT_DEVICE_FEATURE_OPTICAL_TRACKING: cameras and
+	 * a tracker set up by the builder) goes into use or out of it; NULL when the system has none.
+	 */
+	xrt_result_t (*feature_callback)(void *data, enum xrt_device_feature_type type, bool in_use);
+	void *feature_callback_data;
 };
 
 /*!
