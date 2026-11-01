@@ -271,7 +271,7 @@ rift_sensor_thread_tick(struct rift_hmd *hmd)
 			}
 			os_thread_helper_unlock(&hmd->sensor_thread);
 
-			if (hmd->constellation_imu_sink) {
+			if (hmd->constellation_imu_sink && xrt_atomic_s32_load(&hmd->optical_tracking_idle) == 0) {
 				xrt_sink_push_imu(hmd->constellation_imu_sink,
 				                  &(struct xrt_imu_sample){
 				                      .timestamp_ns = sample_local_timestamp_ns,
@@ -1509,6 +1509,12 @@ rift_add_to_constellation_tracker(struct rift_hmd *hmd, struct t_constellation_t
 	os_mutex_unlock(&hmd->device_mutex);
 
 	return 0;
+}
+
+void
+rift_set_optical_tracking_in_use(struct rift_hmd *hmd, bool in_use)
+{
+	xrt_atomic_s32_store(&hmd->optical_tracking_idle, in_use ? 0 : 1);
 }
 
 int

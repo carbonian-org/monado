@@ -998,7 +998,7 @@ rift_touch_controller_handle_radio_input_report(struct rift_hmd *hmd,
 	controller->input.last_imu_sample = imu_sample;
 
 	os_mutex_lock(&controller->constellation_mutex);
-	if (controller->constellation_imu_sink) {
+	if (controller->constellation_imu_sink && xrt_atomic_s32_load(&controller->hmd->optical_tracking_idle) == 0) {
 		xrt_sink_push_imu(controller->constellation_imu_sink, &imu_sample);
 	}
 	os_mutex_unlock(&controller->constellation_mutex);

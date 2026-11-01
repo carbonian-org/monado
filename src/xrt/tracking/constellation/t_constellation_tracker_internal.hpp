@@ -475,6 +475,8 @@ public: // Fields
 	mutable os::Mutex rig_calibration_lock{};
 	os_thread_helper rig_calibration_thread{};
 	bool running_calibration{false};
+	//! The rig calibration's last logged sample count (progress, every 500).
+	size_t calibration_logged_samples{0};
 	std::unique_ptr<rig_calibration::RigCalibration> rig_calibration{};
 
 #ifdef XRT_FEATURE_RERUN

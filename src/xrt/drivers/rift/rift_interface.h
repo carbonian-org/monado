@@ -93,6 +93,13 @@ int
 rift_add_to_constellation_tracker(struct rift_hmd *hmd, struct t_constellation_tracker *tracker);
 
 /*!
+ * Optical tracking in use (a session runs) or idle: while idle the HMD and its Touch controllers send no IMU sample
+ * to the constellation tracker (RIFT_PROBER_TRACKING_ON_DEMAND).
+ */
+void
+rift_set_optical_tracking_in_use(struct rift_hmd *hmd, bool in_use);
+
+/*!
  * Gets the HMD's timing event source.
  *
  * @param hmd The rift_hmd to get the timing event source from.

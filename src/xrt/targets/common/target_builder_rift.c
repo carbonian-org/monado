@@ -377,8 +377,15 @@ rift_optical_tracking_in_use(void *data, enum xrt_device_feature_type type, bool
 {
 	struct rift_builder *rb = (struct rift_builder *)data;
 
+	// The IMU samples first on resume, the frames first on idle: the tracker never gets frames without IMU.
+	if (in_use && rb->hmd != NULL) {
+		rift_set_optical_tracking_in_use(rb->hmd, true);
+	}
 	for (size_t i = 0; i < rb->num_tracking_gates; i++) {
 		u_sink_gate_set_open(rb->tracking_gates[i], in_use);
+	}
+	if (!in_use && rb->hmd != NULL) {
+		rift_set_optical_tracking_in_use(rb->hmd, false);
 	}
 	RIFT_INFO(rb, "Optical tracking %s (%zu sensors)", in_use ? "on: a session runs" : "idle: no session",
 	          rb->num_tracking_gates);
@@ -656,6 +663,9 @@ rift_open_system_impl(struct xrt_builder *xb,
 			struct b_system_devices_static *bsysds = b_system_devices_static(xsysd);
 			bsysds->feature_callback = rift_optical_tracking_in_use;
 			bsysds->feature_callback_data = rb;
+			if (rb->hmd != NULL) {
+				rift_set_optical_tracking_in_use(rb->hmd, false);
+			}
 			RIFT_INFO(rb, "Optical tracking on demand: idle until a session runs");
 		}
 	}

@@ -969,6 +969,13 @@ struct rift_hmd
 
 	struct xrt_imu_sink *constellation_imu_sink;
 
+	/*!
+	 * 1 while optical tracking is idle (on demand, no session): the HMD and the Touch controllers keep their IMU
+	 * samples from the constellation tracker then, or its fusion would integrate them for minutes with no camera
+	 * correction and diverge (positions in kilometres).
+	 */
+	xrt_atomic_s32_t optical_tracking_idle;
+
 	struct t_constellation_tracker_led_model led_model;
 	struct xrt_pose T_imu_device;
 	struct xrt_pose T_device_imu;

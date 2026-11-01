@@ -150,6 +150,8 @@ run_room_calibration_func(void *ptr)
 		tracker->running_calibration = false;
 	}
 
+	CT_INFO(tracker, "Sensor calibration done: every device tracked now");
+
 	std::shared_lock devices_lock(tracker->device_lock);
 	for (auto &device : tracker->devices) {
 		// Re-enable all devices now that setup is done.
@@ -1370,6 +1372,10 @@ ConstellationTracker::checkSensorCalibration()
 	// Start collecting data if we haven't
 	if (!calib->isCollectingData()) {
 		calib->beginCollectingData();
+		this->calibration_logged_samples = 0;
+		CT_INFO(this, "Sensor calibration: collecting samples of the first device (%zu needed); keep it moving in "
+		              "view of every camera",
+		        num_cameras * 1500);
 
 		// Enable the first device, disable all others, for the purposes of clean data.
 		bool is_first = true;
@@ -1388,8 +1394,13 @@ ConstellationTracker::checkSensorCalibration()
 	// @todo Figure out a good number for this, it probably is going to depend on time, "seen by multiple cameras at
 	//       once", and other factors rather than pure sample count?
 	if (num_samples < (num_cameras * 1500)) {
+		if (num_samples >= this->calibration_logged_samples + 500) {
+			this->calibration_logged_samples = num_samples - num_samples % 500;
+			CT_INFO(this, "Sensor calibration: %zu/%zu samples", num_samples, num_cameras * 1500);
+		}
 		return true;
 	}
+	CT_INFO(this, "Sensor calibration: %zu samples collected, optimizing", num_samples);
 
 	// Stop collecting data
 	calib->endCollectingData();
