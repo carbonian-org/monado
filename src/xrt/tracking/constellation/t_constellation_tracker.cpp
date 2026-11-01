@@ -34,6 +34,34 @@
 namespace xrt::tracking::constellation {
 
 DEBUG_GET_ONCE_LOG_OPTION(constellation_tracker_log, "CONSTELLATION_TRACKER_LOG", U_LOGGING_WARN)
+/*!
+ * The IMU's orientation gate (carbonian): a device seen within kOrientationGateRecentNs has an orientation from
+ * its IMU (gravity exact, yaw drifting a degree or so in seconds) that a camera candidate must agree with, within
+ * kOrientationGateRad. Without it a candidate far from the prior was still taken as "good" with 5 blobs: with the
+ * hands at the face a controller took poses built from the headset's LEDs and jumped up to 1.75 m.
+ */
+static constexpr int64_t kOrientationGateRecentNs = 10 * U_TIME_1S_IN_NS;
+static constexpr float kOrientationGateRad = DEG_TO_RAD(35.0f);
+
+static bool
+orientation_agrees(const Device *device,
+                   timepoint_ns sample_ns,
+                   const std::optional<xrt_space_relation> &Tcv_cam_device_prior,
+                   const xrt_pose &Tcv_cam_device_candidate)
+{
+	int64_t last_seen = device->last_seen_ns.load(std::memory_order_relaxed);
+	if (!Tcv_cam_device_prior.has_value() || last_seen == 0 || sample_ns - last_seen > kOrientationGateRecentNs ||
+	    (Tcv_cam_device_prior->relation_flags & XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) == 0) {
+		return true; // nothing trustworthy to compare with
+	}
+	xrt_quat inv;
+	xrt_quat diff;
+	math_quat_invert(&Tcv_cam_device_prior->pose.orientation, &inv);
+	math_quat_rotate(&inv, &Tcv_cam_device_candidate.orientation, &diff);
+	float w = fabsf(diff.w) > 1.0f ? 1.0f : fabsf(diff.w);
+	return 2.0f * acosf(w) <= kOrientationGateRad;
+}
+
 //! Past this without an optical pose, searches are seeded from the last seen position, not the IMU's drift.
 static constexpr int64_t kUnseenPriorNs = 200 * U_TIME_1MS_IN_NS;
 
@@ -112,7 +140,21 @@ collect_devices_nearest_first(ConstellationTracker *tracker,
 		out_devices[device_count++] = device.get();
 	}
 
-	std::stable_sort(out_devices.data(), out_devices.data() + device_count, [&sample](Device *x, Device *y) {
+	/*
+	 * Devices seen in the last 100 ms first (carbonian), then nearest first: a tracked headset claims its blobs
+	 * before a lost controller held up in front of it can build a pose from them (the others' searches skip
+	 * claimed blobs).
+	 */
+	const timepoint_ns ts = sample.timestamp_ns;
+	auto recent = [ts](Device *d) {
+		int64_t seen = d->last_seen_ns.load(std::memory_order_relaxed);
+		return seen != 0 && ts - seen < 100 * U_TIME_1MS_IN_NS;
+	};
+	std::stable_sort(out_devices.data(), out_devices.data() + device_count, [&sample, &recent](Device *x, Device *y) {
+		bool rx = recent(x), ry = recent(y);
+		if (rx != ry) {
+			return rx;
+		}
 		return device_state_camera_distance_sqrd(sample.getDeviceState(x->id).value_or(nullptr)) <
 		       device_state_camera_distance_sqrd(sample.getDeviceState(y->id).value_or(nullptr));
 	});
@@ -432,7 +474,8 @@ Camera::tryDevicePose(Device *device,
 		    NULL);                     //
 	}
 
-	if (POSE_HAS_FLAGS(&score, POSE_MATCH_GOOD | POSE_MATCH_LED_IDS)) {
+	if (POSE_HAS_FLAGS(&score, POSE_MATCH_GOOD | POSE_MATCH_LED_IDS) &&
+	    orientation_agrees(device, sample.timestamp_ns, Tcv_cam_device_prior, Tcv_cam_device_candidate)) {
 		this->pushPose(               //
 		    sample,                   //
 		    device_state,             //
@@ -541,7 +584,8 @@ Camera::tryDeviceBlobRecovery(Device *device,
 	 */
 	constexpr bool kAlwaysTrustRansac = true;
 
-	if ((kAlwaysTrustRansac && score.matched_blobs > 4) || POSE_HAS_FLAGS(&score, POSE_MATCH_GOOD)) {
+	if (((kAlwaysTrustRansac && score.matched_blobs > 4) || POSE_HAS_FLAGS(&score, POSE_MATCH_GOOD)) &&
+	    orientation_agrees(device, sample.timestamp_ns, Tcv_cam_device_prior, Tcv_cam_device)) {
 		CT_DEBUG(tracker, "Camera %p RANSAC-PnP recovered pose was good enough for device %d from %u blobs",
 		         (void *)this, device->id, sample.blob_count);
 
@@ -739,6 +783,15 @@ Camera::processSampleSlow(CameraSample &sample)
 				}
 			}
 
+			// The prior, kept for the IMU's orientation gate on what the search finds.
+			std::optional<xrt_space_relation> prior_for_gate = std::nullopt;
+			if ((search_flags & CS_FLAG_HAVE_POSE_PRIOR) != 0) {
+				xrt_space_relation r = XRT_SPACE_RELATION_ZERO;
+				r.pose = Tcv_cam_device;
+				r.relation_flags = XRT_SPACE_RELATION_ORIENTATION_VALID_BIT;
+				prior_for_gate = r;
+			}
+
 			pose_metrics score;
 			bool found_pose = correspondence_search_find_one_pose( //
 			    data.cs,                                           //
@@ -755,6 +808,10 @@ Camera::processSampleSlow(CameraSample &sample)
 				int64_t took_ns = os_monotonic_get_ns() - search_start_ns;
 				int64_t wait_ns = std::max<int64_t>(hz > 0 ? U_TIME_1S_IN_NS / hz : 0, 4 * took_ns);
 				device->next_deep_search_ns[ci].store(sample.timestamp_ns + wait_ns);
+			}
+			if (found_pose && !orientation_agrees(device, sample.timestamp_ns, prior_for_gate, Tcv_cam_device)) {
+				CT_DEBUG(tracker, "Search pose for device %d rejected: disagrees with its IMU", device->id);
+				found_pose = false;
 			}
 			if (found_pose) {
 				this->pushPose(sample,         //

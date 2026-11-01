@@ -141,7 +141,10 @@ touch_apply_world_offset(struct rift_touch_controller *controller, const struct 
  * RIFT_TOUCH_REACQUIRE_NS accept the new place: the controller came back into view somewhere else.
  */
 static bool
-touch_speed_plausible(struct rift_touch_controller *controller, int64_t at_ns, const struct xrt_space_relation *tracked)
+touch_speed_plausible(struct rift_touch_controller *controller,
+                      int64_t at_ns,
+                      const struct xrt_space_relation *tracked,
+                      const struct xrt_quat *imu_q)
 {
 	if (!controller->have_last_good || (tracked->relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT) == 0) {
 		return true;
@@ -159,6 +162,23 @@ touch_speed_plausible(struct rift_touch_controller *controller, int64_t at_ns, c
 		controller->rejecting_since_ns = at_ns;
 	}
 	if (at_ns - controller->rejecting_since_ns > RIFT_TOUCH_REACQUIRE_NS) {
+		/*
+		 * The jump has lasted: take it as the new place only if its orientation agrees with the IMU's (in the
+		 * tracker's frame). A pose built from the wrong LEDs (the headset's, with the hand at the face) lasts
+		 * too, but points elsewhere.
+		 */
+		if (controller->have_world_offset && (tracked->relation_flags & XRT_SPACE_RELATION_ORIENTATION_VALID_BIT)) {
+			struct xrt_quat expected;
+			struct xrt_quat inv;
+			struct xrt_quat diff;
+			math_quat_rotate(&controller->world_offset, imu_q, &expected);
+			math_quat_invert(&expected, &inv);
+			math_quat_rotate(&inv, &tracked->pose.orientation, &diff);
+			float w = fabsf(diff.w) > 1.0f ? 1.0f : fabsf(diff.w);
+			if (2.0f * acosf(w) > DEG_TO_RAD(35.0f)) {
+				return false;
+			}
+		}
 		controller->rejecting_since_ns = 0;
 		return true;
 	}
@@ -257,7 +277,7 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 						controller->rejecting_since_ns = 0;
 					}
 					plausible = touch_pose_plausible(controller, at_timestamp_ns, &tracked);
-					speed_ok = plausible && touch_speed_plausible(controller, at_timestamp_ns, &tracked);
+					speed_ok = plausible && touch_speed_plausible(controller, at_timestamp_ns, &tracked, &imu_q);
 				}
 				rec_tracked = tracked;
 				rec_imu_q = imu_q;
