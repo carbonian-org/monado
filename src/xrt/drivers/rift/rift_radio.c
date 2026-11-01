@@ -1488,11 +1488,13 @@ rift_radio_set_touch_controller_haptics_sync(struct rift_hmd *hmd,
 		return result;
 	}
 
-	result = rift_get_radio_cmd_response(hmd, true, true);
-	if (result < 0) {
-		HMD_ERROR(hmd, "Failed to send haptics command to device %d, reason %d", device_type, result);
-		return result;
-	}
+	/*
+	 * Sent, not waited for (carbonian): the answer is polled by rift_radio_handle_command on the next ticks, so
+	 * the radio thread goes on reading both controllers meanwhile. Waiting here blocked it on a controller that
+	 * did not answer (asleep, out of range, a flood of pulses).
+	 */
+	hmd->radio_state.current_command = RIFT_RADIO_COMMAND_SEND_HAPTICS;
+	hmd->radio_state.haptics_device_type = device_type;
 
 	return 0;
 }
@@ -1609,6 +1611,16 @@ rift_radio_handle_command(struct rift_hmd *hmd)
 		case RIFT_RADIO_COMMAND_READ_SERIAL:
 			break; // @note this can be erroneous since the headset likes to send remote packets even when
 			       //       there's no remote sometimes
+		case RIFT_RADIO_COMMAND_SEND_HAPTICS: {
+			// The controller did not take it: send it again later (not at once, it may be asleep).
+			size_t touch_index = rift_radio_device_type_to_touch_index(hmd->radio_state.haptics_device_type);
+			struct rift_touch_controller *c = hmd->radio_state.touch_controllers[touch_index];
+			if (c != NULL) {
+				c->input.haptic.set_amplitude = -1.0f;
+				c->input.haptic.backoff_until_ns = os_monotonic_get_ns() + 100 * U_TIME_1MS_IN_NS;
+			}
+			break;
+		}
 		default:
 			HMD_WARN(hmd, "Timed out waiting for radio command response %d, cancelling request",
 			         hmd->radio_state.current_command);

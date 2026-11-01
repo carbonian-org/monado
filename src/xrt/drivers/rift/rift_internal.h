@@ -1056,6 +1056,8 @@ struct rift_hmd
 		struct rift_remote *remote;
 
 		enum rift_radio_command current_command;
+		//! The controller the haptics command in flight is for.
+		enum rift_radio_device_type haptics_device_type;
 		union rift_radio_command_data command_data;
 	} radio_state;
 };
