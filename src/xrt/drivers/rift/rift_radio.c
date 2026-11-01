@@ -12,6 +12,9 @@
 #include "math/m_space.h"
 
 #include "util/u_device.h"
+#include "os/os_time.h"
+#include "math/m_vec3.h"
+#include "util/u_debug.h"
 #include "util/u_var.h"
 #include "util/u_file.h"
 
@@ -32,6 +35,40 @@ rift_update_input(struct xrt_device *device, size_t index, union xrt_input_value
 /*
  * Rift Touch Controller device functions
  */
+
+DEBUG_GET_ONCE_FLOAT_OPTION(rift_touch_max_reach, "RIFT_TOUCH_MAX_REACH", 1.0f)
+
+//! A controller whose last IMU sample is older than this is asleep, out of radio range or out of battery.
+#define RIFT_TOUCH_STALE_NS (250 * U_TIME_1MS_IN_NS)
+
+/*!
+ * Whether a tracked pose of the controller can be trusted:
+ * - its IMU is alive (a controller that went to sleep keeps its last fused state, which the tracker extrapolates);
+ * - it is within reach of the head (RIFT_TOUCH_MAX_REACH, 1 m: an arm and a margin; the user sits or stands at the
+ *   desk, a hand cannot be 2 m from the head): a pose beyond is a wrong LED correspondence (jumps of metres).
+ */
+static bool
+touch_pose_plausible(struct rift_touch_controller *controller, int64_t at_ns, const struct xrt_space_relation *tracked)
+{
+	int64_t last = __atomic_load_n(&controller->last_imu_receive_ns, __ATOMIC_RELAXED);
+	if (last == 0 || (int64_t)os_monotonic_get_ns() - last > RIFT_TOUCH_STALE_NS) {
+		return false;
+	}
+
+	if ((tracked->relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT) == 0) {
+		return true;
+	}
+
+	struct xrt_space_relation head = XRT_SPACE_RELATION_ZERO;
+	if (xrt_device_get_tracked_pose(&controller->hmd->base, XRT_INPUT_GENERIC_HEAD_POSE, at_ns, &head) !=
+	        XRT_SUCCESS ||
+	    (head.relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT) == 0) {
+		return true; // nothing to compare with
+	}
+
+	struct xrt_vec3 d = m_vec3_sub(tracked->pose.position, head.pose.position);
+	return m_vec3_len(d) <= debug_get_float_option_rift_touch_max_reach();
+}
 
 static xrt_result_t
 rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
@@ -89,9 +126,17 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 			                                             controller->constellation_device_id,
 			                                             at_timestamp_ns, &tracked) >= 0 &&
 			    tracked.relation_flags != 0) {
-				*relation = tracked;
-				relation->angular_velocity = ang_vel;
-				relation->relation_flags |= XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
+				if (touch_pose_plausible(controller, at_timestamp_ns, &tracked)) {
+					*relation = tracked;
+					relation->angular_velocity = ang_vel;
+					relation->relation_flags |= XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
+					controller->last_good_relation = *relation;
+					controller->have_last_good = true;
+				} else if (controller->have_last_good) {
+					// Hold the last good position, untracked, with the IMU's live orientation.
+					relation->pose.position = controller->last_good_relation.pose.position;
+					relation->relation_flags |= XRT_SPACE_RELATION_POSITION_VALID_BIT;
+				}
 			}
 		}
 	}
@@ -996,6 +1041,7 @@ rift_touch_controller_handle_radio_input_report(struct rift_hmd *hmd,
 	    .accel_m_s2 = {accel.x, accel.y, accel.z},
 	};
 	controller->input.last_imu_sample = imu_sample;
+	__atomic_store_n(&controller->last_imu_receive_ns, (int64_t)os_monotonic_get_ns(), __ATOMIC_RELAXED);
 
 	os_mutex_lock(&controller->constellation_mutex);
 	if (controller->constellation_imu_sink && xrt_atomic_s32_load(&controller->hmd->optical_tracking_idle) == 0) {

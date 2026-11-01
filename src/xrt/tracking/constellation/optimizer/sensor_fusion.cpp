@@ -2942,7 +2942,28 @@ void
 SensorFusion::getTrackedPose(timepoint_ns requested_time_ns, xrt_space_relation &out_relation)
 {
 	out_relation = XRT_SPACE_RELATION_ZERO;
-	m_relation_history_get(this->device.relation_history, requested_time_ns, &out_relation);
+
+	/*
+	 * The relation history extrapolates past its latest entry with the velocity it holds. With no new entry (the
+	 * device went to sleep, lost its radio or left every camera) a bad last velocity ran on unbounded: a Touch
+	 * controller asleep on a desk flew off at 14 km/s, still flagged tracked. Past kMaxPredictionNs the latest
+	 * pose is held, still and no longer flagged tracked.
+	 */
+	constexpr int64_t kMaxPredictionNs = 500 * U_TIME_1MS_IN_NS;
+	int64_t latest_ns = 0;
+	xrt_space_relation latest = XRT_SPACE_RELATION_ZERO;
+	if (m_relation_history_get_latest(this->device.relation_history, &latest_ns, &latest) &&
+	    requested_time_ns - latest_ns > kMaxPredictionNs) {
+		out_relation = latest;
+		out_relation.linear_velocity = XRT_VEC3_ZERO;
+		out_relation.angular_velocity = XRT_VEC3_ZERO;
+		out_relation.relation_flags = (enum xrt_space_relation_flags)(
+		    out_relation.relation_flags &
+		    ~(XRT_SPACE_RELATION_POSITION_TRACKED_BIT | XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT |
+		      XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT | XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT));
+	} else {
+		m_relation_history_get(this->device.relation_history, requested_time_ns, &out_relation);
+	}
 	SF_TRACE(this, "Used relation history for pose at ts %" PRIi64, requested_time_ns);
 
 	// Convert to OpenXR coordinate space before outputting

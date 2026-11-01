@@ -742,6 +742,12 @@ struct rift_touch_controller
 	enum rift_radio_device_type device_type;
 
 	bool use_constellation;
+
+	//! When (os_monotonic) its last IMU sample arrived: older than RIFT_TOUCH_STALE_NS, it is asleep or lost.
+	int64_t last_imu_receive_ns;
+	//! The last tracked pose that passed the guards (fresh IMU, within reach of the head): held when one fails.
+	struct xrt_space_relation last_good_relation;
+	bool have_last_good;
 	struct m_relation_history *constellation_relation_history;
 
 	bool constellation_mutex_created;
