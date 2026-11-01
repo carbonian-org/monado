@@ -76,6 +76,18 @@ touch_pose_plausible(struct rift_touch_controller *controller, int64_t at_ns, co
 	return m_vec3_len(d) <= debug_get_float_option_rift_touch_max_reach();
 }
 
+//! The angle between two orientations, radians.
+static float
+touch_quat_angle(const struct xrt_quat *a, const struct xrt_quat *b)
+{
+	struct xrt_quat inv;
+	struct xrt_quat d;
+	math_quat_invert(a, &inv);
+	math_quat_rotate(&inv, b, &d);
+	float w = fabsf(d.w) > 1.0f ? 1.0f : fabsf(d.w);
+	return 2.0f * acosf(w);
+}
+
 //! Turns a vector from the Touch IMU's frame into the LED model's: v' = Rx(-tilt) v.
 static void
 touch_imu_to_model(struct xrt_vec3 *v)
@@ -113,14 +125,45 @@ touch_update_world_offset(struct rift_touch_controller *controller,
 	math_quat_rotate(tracked_q, &inv_imu, &target);
 	math_quat_normalize(&target);
 
-	if (!controller->have_world_offset) {
-		controller->world_offset = target;
-		controller->have_world_offset = true;
+	/*
+	 * Settled before use, then slow (carbonian): right after a controller is found the optical orientation flips
+	 * between solutions, and following it at 5% a query (~200 queries a second) spun the hand at up to 900
+	 * deg/s with the hand still. The offset is set outright only once the optical estimate has held within 15
+	 * degrees for kSettleCount updates (also later, if it then disagrees with the offset by over 45 degrees: a
+	 * wrong start), and otherwise moves at most kMaxRateRadS.
+	 */
+	const int kSettleCount = 25;
+	const float kSettleRad = DEG_TO_RAD(15.0f);
+	const float kWrongStartRad = DEG_TO_RAD(45.0f);
+	const float kMaxRateRadS = DEG_TO_RAD(60.0f);
+
+	int64_t now_ns = (int64_t)os_monotonic_get_ns();
+	if (controller->offset_candidate_count > 0 &&
+	    touch_quat_angle(&controller->offset_candidate, &target) <= kSettleRad) {
+		controller->offset_candidate_count++;
+	} else {
+		controller->offset_candidate = target;
+		controller->offset_candidate_count = 1;
+	}
+	bool settled = controller->offset_candidate_count >= kSettleCount;
+
+	if (!controller->have_world_offset ||
+	    (settled && touch_quat_angle(&controller->world_offset, &target) > kWrongStartRad)) {
+		if (settled) {
+			controller->world_offset = controller->offset_candidate;
+			controller->have_world_offset = true;
+			controller->offset_update_ns = now_ns;
+		}
 		return;
 	}
+
+	float dt = controller->offset_update_ns != 0 ? (float)(now_ns - controller->offset_update_ns) / 1e9f : 0.0f;
+	controller->offset_update_ns = now_ns;
+	float angle = touch_quat_angle(&controller->world_offset, &target);
+	float max_step = kMaxRateRadS * (dt > 0.1f ? 0.1f : dt);
+	float t = angle > 1e-6f ? (max_step / angle < 0.05f ? max_step / angle : 0.05f) : 0.05f;
 	struct xrt_quat next;
-	math_quat_slerp(&controller->world_offset, &target, 0.05f, &next);
-	math_quat_normalize(&next);
+	math_quat_slerp(&controller->world_offset, &target, t, &next);	math_quat_normalize(&next);
 	controller->world_offset = next;
 }
 

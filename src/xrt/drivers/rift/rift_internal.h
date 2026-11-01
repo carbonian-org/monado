@@ -796,6 +796,10 @@ struct rift_touch_controller
 	 */
 	struct xrt_quat world_offset;
 	bool have_world_offset;
+	//! The optical estimate of the offset being watched for steadiness, and how many updates it has held.
+	struct xrt_quat offset_candidate;
+	int offset_candidate_count;
+	int64_t offset_update_ns;
 	struct m_relation_history *constellation_relation_history;
 
 	bool constellation_mutex_created;
