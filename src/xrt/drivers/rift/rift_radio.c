@@ -239,19 +239,32 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 				const struct xrt_quat imu_q = relation->pose.orientation;
 				int64_t last_seen_ns = t_constellation_tracker_get_last_seen_ns(
 				    controller->constellation_tracker, controller->constellation_device_id);
-				if (rift_lost_hold_is_lost(last_seen_ns)) {
-					// Lost: the guards must not learn the IMU's drift; the next optical pose starts afresh.
-					controller->have_last_good = false;
-					controller->rejecting_since_ns = 0;
+				bool lost = rift_lost_hold_is_lost(last_seen_ns);
+				bool plausible = false;
+				bool speed_ok = false;
+				if (lost) {
+					// No camera sees it: no guards (they would learn the IMU's drift), the position held
+					// from the last good one (the hold below keeps it), the next optical pose a fresh start.
+					relation->pose.position = controller->have_last_good
+					                              ? controller->last_good_relation.pose.position
+					                              : tracked.pose.position;
+					relation->relation_flags |= XRT_SPACE_RELATION_POSITION_VALID_BIT;
+					controller->was_lost = true;
+				} else {
+					if (controller->was_lost) {
+						controller->was_lost = false;
+						controller->have_last_good = false;
+						controller->rejecting_since_ns = 0;
+					}
+					plausible = touch_pose_plausible(controller, at_timestamp_ns, &tracked);
+					speed_ok = plausible && touch_speed_plausible(controller, at_timestamp_ns, &tracked);
 				}
-				bool plausible = touch_pose_plausible(controller, at_timestamp_ns, &tracked);
-				bool speed_ok = plausible && touch_speed_plausible(controller, at_timestamp_ns, &tracked);
 				rec_tracked = tracked;
 				rec_imu_q = imu_q;
 				rec_plausible = plausible;
 				rec_speed_ok = speed_ok;
 				rec_have = true;
-				if (plausible && speed_ok) {
+				if (!lost && plausible && speed_ok) {
 					// Position from the tracker; its orientation only nudges the IMU's world offset.
 					touch_update_world_offset(controller, &imu_q, &tracked.pose.orientation,
 					                        (tracked.relation_flags &
@@ -265,7 +278,7 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 					controller->last_good_relation = *relation;
 					controller->last_good_ns = at_timestamp_ns;
 					controller->have_last_good = true;
-				} else if (controller->have_last_good) {
+				} else if (!lost && controller->have_last_good) {
 					// Hold the last good position, untracked.
 					relation->pose.position = controller->last_good_relation.pose.position;
 					relation->relation_flags |= XRT_SPACE_RELATION_POSITION_VALID_BIT;

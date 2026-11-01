@@ -9,9 +9,11 @@
  */
 
 #include "util/u_linux.h"
+#include "util/u_debug.h"
 #include "util/u_pretty_print.h"
 
 #include <pthread.h>
+#include <sys/resource.h>
 #include <assert.h>
 #include <unistd.h>
 #include <sched.h>
@@ -110,8 +112,20 @@ u_linux_try_to_set_realtime_priority_on_thread(enum u_logging_level log_level, c
 		print_thread_info(dg, log_level, this_thread);
 	}
 
-	// Get the maximum on this platform.
-	params.sched_priority = sched_get_priority_max(SCHED_FIFO);
+	/*
+	 * The highest priority the process may take (RLIMIT_RTPRIO), at most XRT_RT_PRIORITY (20): upstream asked for
+	 * the platform's maximum (99, above the kernel's interrupt threads at 50), which an unprivileged user is
+	 * never granted, so it always failed. Carbonian grants 20 (carbonian-vr's limits.d).
+	 */
+	{
+		int want = (int)debug_get_num_option("XRT_RT_PRIORITY", 20);
+		struct rlimit rl;
+		if (getrlimit(RLIMIT_RTPRIO, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && (int)rl.rlim_cur < want) {
+			want = (int)rl.rlim_cur;
+		}
+		int max = sched_get_priority_max(SCHED_FIFO);
+		params.sched_priority = want > max ? max : (want < 1 ? 1 : want);
+	}
 
 	// Here we try to set the realtime scheduling with the max priority available.
 	ret = pthread_setschedparam(this_thread, SCHED_FIFO, &params);

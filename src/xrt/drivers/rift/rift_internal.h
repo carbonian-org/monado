@@ -770,6 +770,8 @@ struct rift_touch_controller
 
 	//! Position held while no camera sees it.
 	struct rift_lost_hold lost_hold;
+	//! It was lost: the guards start afresh at the next optical pose.
+	bool was_lost;
 
 	//! Whether the tracker was told this controller is inactive (asleep: no IMU), so it is not searched for.
 	bool tracker_inactive;
