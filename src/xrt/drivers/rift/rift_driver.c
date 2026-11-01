@@ -788,7 +788,7 @@ rift_fill_in_distortion_inputs(struct rift_hmd *hmd)
  */
 
 FILE *
-rift_imu_record_open(const char *name)
+rift_imu_record_open(const char *name, const char *header)
 {
 	const char *dir = debug_get_option_rift_imu_record_dir();
 	if (dir == NULL || dir[0] == '\0') {
@@ -801,7 +801,7 @@ rift_imu_record_open(const char *name)
 		U_LOG_W("Could not open %s for the IMU record", path);
 		return NULL;
 	}
-	fprintf(file, "device_ns,host_ns,ax,ay,az,gx,gy,gz,qx,qy,qz,qw\n");
+	fputs(header != NULL ? header : RIFT_IMU_RECORD_HEADER, file);
 	U_LOG_I("Recording IMU samples to %s", path);
 	return file;
 }
@@ -1058,7 +1058,7 @@ rift_devices_create(struct os_hid_device *hmd_dev,
 	// Mark mutex as not initialized yet
 	hmd->device_count = -1;
 
-	hmd->imu_record = rift_imu_record_open("imu_hmd");
+	hmd->imu_record = rift_imu_record_open("imu_hmd", NULL);
 
 	hmd->variant = variant;
 	hmd->hmd_dev = hmd_dev;

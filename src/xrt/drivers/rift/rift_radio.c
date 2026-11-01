@@ -186,6 +186,9 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 	m_relation_chain_push_pose(&xrc, &pose_offset);
 
 	struct xrt_space_relation *relation = m_relation_chain_reserve(&xrc);
+	struct xrt_space_relation rec_tracked = XRT_SPACE_RELATION_ZERO;
+	struct xrt_quat rec_imu_q = XRT_QUAT_IDENTITY;
+	bool rec_plausible = false, rec_speed_ok = false, rec_have = false;
 
 	if (imu_fusion_get_prediction(controller->input.imu_fusion, (uint64_t)at_timestamp_ns,
 	                              &relation->pose.orientation, &relation->angular_velocity) == 0) {
@@ -204,8 +207,14 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 			                                             at_timestamp_ns, &tracked) >= 0 &&
 			    tracked.relation_flags != 0) {
 				const struct xrt_quat imu_q = relation->pose.orientation;
-				if (touch_pose_plausible(controller, at_timestamp_ns, &tracked) &&
-				    touch_speed_plausible(controller, at_timestamp_ns, &tracked)) {
+				bool plausible = touch_pose_plausible(controller, at_timestamp_ns, &tracked);
+				bool speed_ok = plausible && touch_speed_plausible(controller, at_timestamp_ns, &tracked);
+				rec_tracked = tracked;
+				rec_imu_q = imu_q;
+				rec_plausible = plausible;
+				rec_speed_ok = speed_ok;
+				rec_have = true;
+				if (plausible && speed_ok) {
 					// Position from the tracker; its orientation only nudges the IMU's world offset.
 					touch_update_world_offset(controller, &imu_q, &tracked.pose.orientation,
 					                        (tracked.relation_flags &
@@ -232,6 +241,22 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 	}
 
 	m_relation_chain_resolve(&xrc, out_relation);
+
+	if (controller->pose_record != NULL && name == XRT_INPUT_TOUCH_AIM_POSE) {
+		const struct xrt_pose *t = &rec_tracked.pose;
+		const struct xrt_pose *o = &out_relation->pose;
+		fprintf(controller->pose_record,
+		        "%" PRIi64 ",%" PRIi64 ",aim,%u,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,"
+		        "%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\n",
+		        at_timestamp_ns, (int64_t)os_monotonic_get_ns(), rec_have ? (unsigned)rec_tracked.relation_flags : 0u,
+		        rec_plausible, rec_speed_ok, t->position.x, t->position.y, t->position.z, t->orientation.x,
+		        t->orientation.y, t->orientation.z, t->orientation.w, o->position.x, o->position.y, o->position.z,
+		        o->orientation.x, o->orientation.y, o->orientation.z, o->orientation.w, rec_imu_q.x, rec_imu_q.y,
+		        rec_imu_q.z, rec_imu_q.w);
+		if (++controller->pose_record_lines % 128 == 0) {
+			fflush(controller->pose_record);
+		}
+	}
 
 	return XRT_SUCCESS;
 }
@@ -397,6 +422,10 @@ rift_touch_controller_node_destroy(struct xrt_frame_node *node)
 	if (controller->imu_record != NULL) {
 		fclose(controller->imu_record);
 		controller->imu_record = NULL;
+	}
+	if (controller->pose_record != NULL) {
+		fclose(controller->pose_record);
+		controller->pose_record = NULL;
 	}
 
 	if (controller->radio_data.calibration_body_json) {
@@ -585,8 +614,12 @@ rift_touch_controller_create(struct rift_hmd *hmd,
 	controller->base.name = XRT_DEVICE_TOUCH_CONTROLLER_RIFT_CV1;
 
 	if (device_type == RIFT_RADIO_DEVICE_LEFT_TOUCH || device_type == RIFT_RADIO_DEVICE_RIGHT_TOUCH) {
-		controller->imu_record =
-		    rift_imu_record_open(device_type == RIFT_RADIO_DEVICE_LEFT_TOUCH ? "imu_touch_left" : "imu_touch_right");
+		bool left = device_type == RIFT_RADIO_DEVICE_LEFT_TOUCH;
+		controller->imu_record = rift_imu_record_open(left ? "imu_touch_left" : "imu_touch_right", NULL);
+		controller->pose_record =
+		    rift_imu_record_open(left ? "pose_touch_left" : "pose_touch_right",
+		                         "at_ns,host_ns,input,tracked_flags,plausible,speed_ok,tx,ty,tz,tqx,tqy,tqz,tqw,"
+		                         "ox,oy,oz,oqx,oqy,oqz,oqw,iqx,iqy,iqz,iqw\n");
 	}
 
 	m_relation_history_create(&controller->constellation_relation_history);
