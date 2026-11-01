@@ -23,6 +23,7 @@
 #include "rift_usb.h"
 
 #include <errno.h>
+#include <math.h>
 
 
 static void
@@ -72,6 +73,63 @@ touch_pose_plausible(struct rift_touch_controller *controller, int64_t at_ns, co
 
 	struct xrt_vec3 d = m_vec3_sub(tracked->pose.position, head.pose.position);
 	return m_vec3_len(d) <= debug_get_float_option_rift_touch_max_reach();
+}
+
+//! The yaw (about +Y) of a rotation: where it turns the forward axis, in the horizontal plane.
+static float
+quat_yaw(const struct xrt_quat *q)
+{
+	struct xrt_vec3 fwd = {0.0f, 0.0f, -1.0f};
+	struct xrt_vec3 r;
+	math_quat_rotate_vec3(q, &fwd, &r);
+	return atan2f(-r.x, -r.z);
+}
+
+/*!
+ * Moves the IMU-to-tracker yaw offset toward what a fresh, plausible optical orientation says, a little at a time
+ * (5% a call: a few hundred milliseconds to settle, an outlier barely moves it). The first one sets it outright.
+ */
+static void
+touch_update_yaw_offset(struct rift_touch_controller *controller,
+                        const struct xrt_quat *imu_q,
+                        const struct xrt_quat *tracked_q,
+                        bool orientation_tracked)
+{
+	if (!orientation_tracked) {
+		return;
+	}
+	struct xrt_quat inv_imu;
+	struct xrt_quat diff;
+	math_quat_invert(imu_q, &inv_imu);
+	math_quat_rotate(tracked_q, &inv_imu, &diff);
+	float target = quat_yaw(&diff);
+
+	if (!controller->have_yaw_offset) {
+		controller->yaw_offset = target;
+		controller->have_yaw_offset = true;
+		return;
+	}
+	float d = target - controller->yaw_offset;
+	while (d > (float)M_PI) {
+		d -= 2.0f * (float)M_PI;
+	}
+	while (d < -(float)M_PI) {
+		d += 2.0f * (float)M_PI;
+	}
+	controller->yaw_offset += 0.05f * d;
+}
+
+static void
+touch_apply_yaw_offset(struct rift_touch_controller *controller, const struct xrt_quat *imu_q, struct xrt_quat *out)
+{
+	if (!controller->have_yaw_offset) {
+		*out = *imu_q;
+		return;
+	}
+	struct xrt_quat yaw;
+	struct xrt_vec3 up = {0.0f, 1.0f, 0.0f};
+	math_quat_from_angle_vector(controller->yaw_offset, &up, &yaw);
+	math_quat_rotate(&yaw, imu_q, out);
 }
 
 /*!
@@ -160,19 +218,30 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 			                                             controller->constellation_device_id,
 			                                             at_timestamp_ns, &tracked) >= 0 &&
 			    tracked.relation_flags != 0) {
+				const struct xrt_quat imu_q = relation->pose.orientation;
 				if (touch_pose_plausible(controller, at_timestamp_ns, &tracked) &&
 				    touch_speed_plausible(controller, at_timestamp_ns, &tracked)) {
-					*relation = tracked;
-					relation->angular_velocity = ang_vel;
-					relation->relation_flags |= XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
+					// Position from the tracker; its orientation only nudges the IMU's yaw offset.
+					touch_update_yaw_offset(controller, &imu_q, &tracked.pose.orientation,
+					                        (tracked.relation_flags &
+					                         XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT) != 0);
+					relation->pose.position = tracked.pose.position;
+					relation->linear_velocity = tracked.linear_velocity;
+					relation->relation_flags |= tracked.relation_flags &
+					                            (XRT_SPACE_RELATION_POSITION_VALID_BIT |
+					                             XRT_SPACE_RELATION_POSITION_TRACKED_BIT |
+					                             XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT);
 					controller->last_good_relation = *relation;
 					controller->last_good_ns = at_timestamp_ns;
 					controller->have_last_good = true;
 				} else if (controller->have_last_good) {
-					// Hold the last good position, untracked, with the IMU's live orientation.
+					// Hold the last good position, untracked.
 					relation->pose.position = controller->last_good_relation.pose.position;
 					relation->relation_flags |= XRT_SPACE_RELATION_POSITION_VALID_BIT;
 				}
+				// The orientation is the IMU's, in the tracker's frame (once the offset is known).
+				touch_apply_yaw_offset(controller, &imu_q, &relation->pose.orientation);
+				relation->angular_velocity = ang_vel;
 			}
 		}
 	}
