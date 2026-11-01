@@ -124,6 +124,16 @@ oxr_suggested_profile_array_find_rebinding_for_device_name(const struct oxr_sugg
 		return false;
 	}
 
+	/*
+	 * Of the rebindings onto this device whose source profile the app suggested, take the one that maps the
+	 * most binding points, not the first in the registry: an app that suggests both a fallback profile
+	 * (khr/simple_controller) and the device family's own (oculus/touch_controller) must get the fuller one.
+	 * The registry lists simple_controller's rebinding onto the Rift CV1 Touch before touch_controller's, so a
+	 * 1.0 app (Godot) got a pose and a click instead of the whole controller.
+	 */
+	struct oxr_suggested_profile *best_p = NULL;
+	const struct oxr_rebinding_profile *best = NULL;
+
 	for (size_t i = 0; i < registry->rebinding_count; i++) {
 		const struct oxr_rebinding_profile *rebinding = &registry->rebindings[i];
 		const struct oxr_binding_profile *target_profile = NULL;
@@ -134,11 +144,22 @@ oxr_suggested_profile_array_find_rebinding_for_device_name(const struct oxr_sugg
 			continue;
 		}
 
-		if (oxr_suggested_profile_array_find_by_path(array, rebinding->source_profile_path, out_p)) {
-			*out_rebinding = rebinding;
-			return true;
+		struct oxr_suggested_profile *p = NULL;
+		if (!oxr_suggested_profile_array_find_by_path(array, rebinding->source_profile_path, &p)) {
+			continue;
+		}
+
+		if (best == NULL || rebinding->binding_count > best->binding_count) {
+			best = rebinding;
+			best_p = p;
 		}
 	}
 
-	return false;
+	if (best == NULL) {
+		return false;
+	}
+
+	*out_p = best_p;
+	*out_rebinding = best;
+	return true;
 }
