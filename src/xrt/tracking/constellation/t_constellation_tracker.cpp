@@ -40,7 +40,7 @@ DEBUG_GET_ONCE_LOG_OPTION(constellation_tracker_log, "CONSTELLATION_TRACKER_LOG"
  * kOrientationGateRad. Without it a candidate far from the prior was still taken as "good" with 5 blobs: with the
  * hands at the face a controller took poses built from the headset's LEDs and jumped up to 1.75 m.
  */
-static constexpr int64_t kOrientationGateRecentNs = 10 * U_TIME_1S_IN_NS;
+static constexpr int64_t kOrientationGateRecentNs = 10LL * U_TIME_1S_IN_NS;
 static constexpr float kOrientationGateRad = DEG_TO_RAD(35.0f);
 
 static bool
