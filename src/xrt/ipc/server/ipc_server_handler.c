@@ -21,6 +21,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <stdlib.h>
+#include <string.h>
 #include "server/ipc_server_handle_helpers.h"
 #include "server/ipc_server_objects.h"
 #include "ipc_server_generated.h"
@@ -511,6 +512,11 @@ void
 ipc_server_session_activity(volatile struct ipc_client_state *ics, bool running)
 {
 	if (ics->session_counted == running) {
+		return;
+	}
+	// The desktop's own session (carbonian-shell in VR, "vr home") is not a VR app: counting it would keep the hook
+	// "on" for as long as the shell is in the headset.
+	if (running && strcmp((const char *)ics->client_state.info.application_name, "carbonian-shell") == 0) {
 		return;
 	}
 	ics->session_counted = running;
