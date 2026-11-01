@@ -215,6 +215,18 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 		                           XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
 
 		if (controller->use_constellation) {
+			// Asleep (no IMU for RIFT_TOUCH_STALE_NS): the tracker stops searching for it until it wakes.
+			int64_t last_imu = __atomic_load_n(&controller->last_imu_receive_ns, __ATOMIC_RELAXED);
+			if (last_imu == 0 || (int64_t)os_monotonic_get_ns() - last_imu > RIFT_TOUCH_STALE_NS) {
+				os_mutex_lock(&controller->constellation_mutex);
+				if (!controller->tracker_inactive) {
+					t_constellation_tracker_set_device_active(controller->constellation_tracker,
+					                                          controller->constellation_device_id, false);
+					controller->tracker_inactive = true;
+				}
+				os_mutex_unlock(&controller->constellation_mutex);
+			}
+
 			// The constellation tracker fuses the cameras with the controller's IMU (since the tracker
 			// took over fusion): take its pose, borrowing the angular velocity from our own IMU fusion.
 			// Without a pose from it (not seen yet, lost) the IMU-only orientation stays.
@@ -1206,6 +1218,12 @@ rift_touch_controller_handle_radio_input_report(struct rift_hmd *hmd,
 	os_mutex_lock(&controller->constellation_mutex);
 	if (controller->constellation_imu_sink && xrt_atomic_s32_load(&controller->hmd->optical_tracking_idle) == 0) {
 		xrt_sink_push_imu(controller->constellation_imu_sink, &imu_sample);
+	}
+	if (controller->use_constellation && controller->tracker_inactive) {
+		// Awake again: searched for again.
+		t_constellation_tracker_set_device_active(controller->constellation_tracker,
+		                                          controller->constellation_device_id, true);
+		controller->tracker_inactive = false;
 	}
 	os_mutex_unlock(&controller->constellation_mutex);
 

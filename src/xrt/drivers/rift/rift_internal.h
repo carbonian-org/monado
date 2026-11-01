@@ -746,6 +746,9 @@ struct rift_touch_controller
 	//! When (os_monotonic) its last IMU sample arrived: older than RIFT_TOUCH_STALE_NS, it is asleep or lost.
 	int64_t last_imu_receive_ns;
 
+	//! Whether the tracker was told this controller is inactive (asleep: no IMU), so it is not searched for.
+	bool tracker_inactive;
+
 	//! Raw IMU samples to a CSV, with RIFT_IMU_RECORD_DIR (@ref rift_imu_record_open); NULL otherwise.
 	FILE *imu_record;
 	uint32_t imu_record_lines;

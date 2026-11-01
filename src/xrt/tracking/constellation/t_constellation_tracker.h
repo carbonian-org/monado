@@ -134,6 +134,15 @@ int
 t_constellation_tracker_remove_device(struct t_constellation_tracker *tracker, t_constellation_device_id_t device);
 
 /*!
+ * Tells the tracker whether a device can be seen at all (a controller awake, sending IMU samples): inactive
+ * devices are not searched for. Devices start active.
+ */
+void
+t_constellation_tracker_set_device_active(struct t_constellation_tracker *tracker,
+                                          t_constellation_device_id_t device,
+                                          bool active);
+
+/*!
  * A camera's pose in its mosaic's tracking origin, and whether it is concrete (given or calibrated): what to save
  * after the sensor calibration. Returns -1 for a camera that does not exist.
  */

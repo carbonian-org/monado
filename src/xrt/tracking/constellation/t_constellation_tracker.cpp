@@ -34,6 +34,7 @@
 namespace xrt::tracking::constellation {
 
 DEBUG_GET_ONCE_LOG_OPTION(constellation_tracker_log, "CONSTELLATION_TRACKER_LOG", U_LOGGING_WARN)
+DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_deep_search_hz, "CONSTELLATION_TRACKER_DEEP_SEARCH_HZ", 10)
 DEBUG_GET_ONCE_OPTION(constellation_tracker_data_recorder_output, "CONSTELLATION_TRACKER_DATA_RECORDER_OUTPUT", "")
 
 // Unconditionally present to allow warning that the feature is not enabled.
@@ -627,8 +628,8 @@ Camera::processSampleSlow(CameraSample &sample)
 		for (uint32_t device_iter = 0; device_iter < device_count; device_iter++) {
 			Device *device = devices[device_iter];
 
-			// Device is not enabled.
-			if (!device->enabled.load()) {
+			// Device is not enabled, or cannot be there (asleep).
+			if (!device->enabled.load() || !device->active.load()) {
 				continue;
 			}
 
@@ -662,6 +663,20 @@ Camera::processSampleSlow(CameraSample &sample)
 						continue;
 					}
 				}
+			}
+
+			// A lost device is searched for deeply at most CONSTELLATION_TRACKER_DEEP_SEARCH_HZ times a second
+			// per camera (10: found again within ~100 ms), not on every frame: the deep search is the
+			// tracker's only expensive part, and unbounded it kept a CPU per camera busy while anything was
+			// out of view.
+			if ((search_flags & CS_FLAG_DEEP_SEARCH) != 0) {
+				int64_t hz = debug_get_num_option_constellation_tracker_deep_search_hz();
+				size_t ci = this->index < CT_DEEP_SEARCH_CAMERA_SLOTS ? this->index : 0;
+				int64_t last = device->last_deep_search_ns[ci].load();
+				if (hz > 0 && last != 0 && sample.timestamp_ns - last < U_TIME_1S_IN_NS / hz) {
+					continue;
+				}
+				device->last_deep_search_ns[ci].store(sample.timestamp_ns);
 			}
 
 			search_flags = (correspondence_search_flags)(search_flags | CS_FLAG_STOP_FOR_STRONG_MATCH);
@@ -830,8 +845,8 @@ Camera::processSampleFast(CameraSample &sample)
 	for (uint32_t device_iter = 0; device_iter < device_count; device_iter++) {
 		Device *device = devices[device_iter];
 
-		// Device is not enabled.
-		if (!device->enabled.load()) {
+		// Device is not enabled, or cannot be there (asleep).
+		if (!device->enabled.load() || !device->active.load()) {
 			continue;
 		}
 
@@ -1755,6 +1770,23 @@ t_constellation_tracker_get_camera_pose(t_constellation_tracker *raw_tracker,
 	*out_concrete = camera->locked_data.has_concrete_pose;
 
 	return 0;
+}
+
+void
+t_constellation_tracker_set_device_active(t_constellation_tracker *raw_tracker,
+                                          t_constellation_device_id_t device_id,
+                                          bool active)
+{
+	ConstellationTracker *tracker = ConstellationTracker::Get(raw_tracker);
+	std::shared_lock lock(tracker->device_lock);
+	for (const auto &device : tracker->devices) {
+		if (device->id == device_id) {
+			if (device->active.exchange(active) != active) {
+				CT_INFO(tracker, "Device %d %s", (int)device_id, active ? "active: searched for" : "inactive: not searched for");
+			}
+			return;
+		}
+	}
 }
 
 int

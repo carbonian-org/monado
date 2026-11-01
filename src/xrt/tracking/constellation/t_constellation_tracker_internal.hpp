@@ -367,6 +367,9 @@ struct DeviceBase
 	xrt_imu_sink imu_sink;
 };
 
+//! Cameras whose deep searches are rate-limited separately (any beyond share the first slot).
+#define CT_DEEP_SEARCH_CAMERA_SLOTS 8
+
 struct Device : public DeviceBase
 {
 public: // Fields
@@ -377,6 +380,16 @@ public: // Fields
 
 	//! Devices are disabled by default, and the constellation tracker must choose to enable them.
 	std::atomic<bool> enabled{false};
+
+	/*!
+	 * Whether the device can be there at all, said by its driver (t_constellation_tracker_set_device_active):
+	 * a controller asleep, switched off or out of battery sends no IMU and is not searched for. Searching for
+	 * it on every frame kept one CPU per camera busy for nothing.
+	 */
+	std::atomic<bool> active{true};
+
+	//! When this device's last deep (brute force) search started, for its rate limit; per camera index.
+	std::atomic<int64_t> last_deep_search_ns[CT_DEEP_SEARCH_CAMERA_SLOTS]{};
 
 	//! The owner tracker, so we can retrieve it from the IMU sink callback
 	ConstellationTracker *tracker;
