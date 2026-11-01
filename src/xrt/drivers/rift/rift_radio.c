@@ -37,6 +37,10 @@ rift_update_input(struct xrt_device *device, size_t index, union xrt_input_value
  */
 
 DEBUG_GET_ONCE_FLOAT_OPTION(rift_touch_max_reach, "RIFT_TOUCH_MAX_REACH", 1.0f)
+DEBUG_GET_ONCE_FLOAT_OPTION(rift_touch_max_speed, "RIFT_TOUCH_MAX_SPEED", 6.0f)
+
+//! Poses rejected in a row for this long mean the controller really is elsewhere (back from out of view).
+#define RIFT_TOUCH_REACQUIRE_NS (300 * U_TIME_1MS_IN_NS)
 
 //! A controller whose last IMU sample is older than this is asleep, out of radio range or out of battery.
 #define RIFT_TOUCH_STALE_NS (250 * U_TIME_1MS_IN_NS)
@@ -68,6 +72,36 @@ touch_pose_plausible(struct rift_touch_controller *controller, int64_t at_ns, co
 
 	struct xrt_vec3 d = m_vec3_sub(tracked->pose.position, head.pose.position);
 	return m_vec3_len(d) <= debug_get_float_option_rift_touch_max_reach();
+}
+
+/*!
+ * Whether reaching @p tracked from the last good pose needs a speed a hand at a desk cannot have
+ * (RIFT_TOUCH_MAX_SPEED, 6 m/s): such a pose is a jump (a wrong correspondence). Rejections in a row for longer than
+ * RIFT_TOUCH_REACQUIRE_NS accept the new place: the controller came back into view somewhere else.
+ */
+static bool
+touch_speed_plausible(struct rift_touch_controller *controller, int64_t at_ns, const struct xrt_space_relation *tracked)
+{
+	if (!controller->have_last_good || (tracked->relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT) == 0) {
+		return true;
+	}
+	double dt = (double)(at_ns - controller->last_good_ns) / (double)U_TIME_1S_IN_NS;
+	if (dt <= 0.0) {
+		return true;
+	}
+	struct xrt_vec3 d = m_vec3_sub(tracked->pose.position, controller->last_good_relation.pose.position);
+	if (m_vec3_len(d) / dt <= debug_get_float_option_rift_touch_max_speed()) {
+		controller->rejecting_since_ns = 0;
+		return true;
+	}
+	if (controller->rejecting_since_ns == 0) {
+		controller->rejecting_since_ns = at_ns;
+	}
+	if (at_ns - controller->rejecting_since_ns > RIFT_TOUCH_REACQUIRE_NS) {
+		controller->rejecting_since_ns = 0;
+		return true;
+	}
+	return false;
 }
 
 static xrt_result_t
@@ -126,11 +160,13 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 			                                             controller->constellation_device_id,
 			                                             at_timestamp_ns, &tracked) >= 0 &&
 			    tracked.relation_flags != 0) {
-				if (touch_pose_plausible(controller, at_timestamp_ns, &tracked)) {
+				if (touch_pose_plausible(controller, at_timestamp_ns, &tracked) &&
+				    touch_speed_plausible(controller, at_timestamp_ns, &tracked)) {
 					*relation = tracked;
 					relation->angular_velocity = ang_vel;
 					relation->relation_flags |= XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
 					controller->last_good_relation = *relation;
+					controller->last_good_ns = at_timestamp_ns;
 					controller->have_last_good = true;
 				} else if (controller->have_last_good) {
 					// Hold the last good position, untracked, with the IMU's live orientation.

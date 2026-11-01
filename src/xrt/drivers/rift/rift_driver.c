@@ -66,6 +66,7 @@ DEBUG_GET_ONCE_BOOL_OPTION(rift_power_override, "RIFT_POWER_OVERRIDE", false)
 DEBUG_GET_ONCE_FLOAT_OPTION(rift_startup_wait_time, "RIFT_STARTUP_WAIT_TIME", 5.0f)
 DEBUG_GET_ONCE_BOOL_OPTION(rift_enable_back_strap_leds, "RIFT_ENABLE_BACK_STRAP_LEDS", false)
 DEBUG_GET_ONCE_BOOL_OPTION(rift_touch_create_early, "RIFT_TOUCH_CREATE_EARLY", true)
+DEBUG_GET_ONCE_FLOAT_OPTION(rift_hmd_max_speed, "RIFT_HMD_MAX_SPEED", 3.0f)
 
 //! LEDs further behind the origin than this, along the device's backward (+Z) axis, are considered part of the back
 //! strap and disabled by @ref rift_upload_back_strap_disable_pattern.
@@ -568,6 +569,30 @@ get_raw_pose(struct rift_hmd *hmd, timepoint_ns when_ns, struct xrt_relation_cha
 		if (t_constellation_tracker_get_tracked_pose(hmd->constellation_tracker, hmd->constellation_device_id,
 		                                             when_ns, &relation) < 0) {
 			relation = XRT_C11_COMPOUND(struct xrt_space_relation) XRT_SPACE_RELATION_ZERO;
+		}
+
+		// A head moving faster than RIFT_HMD_MAX_SPEED (3 m/s) from the last good pose is a jump, not a head:
+		// the last good pose is held, untracked, until the new place has lasted 300 ms.
+		if ((relation.relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT) != 0) {
+			double dt = (double)(when_ns - hmd->hmd_last_good_ns) / (double)U_TIME_1S_IN_NS;
+			struct xrt_vec3 d = m_vec3_sub(relation.pose.position, hmd->hmd_last_good.pose.position);
+			bool ok = hmd->hmd_last_good_ns == 0 || dt <= 0.0 ||
+			          m_vec3_len(d) / dt <= debug_get_float_option_rift_hmd_max_speed();
+			if (!ok) {
+				if (hmd->hmd_rejecting_since_ns == 0) {
+					hmd->hmd_rejecting_since_ns = when_ns;
+				}
+				ok = when_ns - hmd->hmd_rejecting_since_ns > 300 * U_TIME_1MS_IN_NS;
+			}
+			if (ok) {
+				hmd->hmd_rejecting_since_ns = 0;
+				hmd->hmd_last_good = relation;
+				hmd->hmd_last_good_ns = when_ns;
+			} else {
+				relation = hmd->hmd_last_good;
+				relation.relation_flags = (enum xrt_space_relation_flags)(
+				    relation.relation_flags & ~(XRT_SPACE_RELATION_POSITION_TRACKED_BIT));
+			}
 		}
 	}
 

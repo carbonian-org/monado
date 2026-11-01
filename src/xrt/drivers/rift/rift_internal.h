@@ -748,6 +748,9 @@ struct rift_touch_controller
 	//! The last tracked pose that passed the guards (fresh IMU, within reach of the head): held when one fails.
 	struct xrt_space_relation last_good_relation;
 	bool have_last_good;
+	int64_t last_good_ns;
+	//! Since when tracked poses have been rejected in a row (0: none is): past 300 ms the new place is taken.
+	int64_t rejecting_since_ns;
 	struct m_relation_history *constellation_relation_history;
 
 	bool constellation_mutex_created;
@@ -910,6 +913,10 @@ struct rift_hmd
 
 	// has built-in mutex so thread safe
 	struct m_relation_history *relation_hist;
+	//! The last optical pose that passed the speed guard (RIFT_HMD_MAX_SPEED), held when one does not.
+	struct xrt_space_relation hmd_last_good;
+	int64_t hmd_last_good_ns;
+	int64_t hmd_rejecting_since_ns;
 
 	bool use_constellation_poses;
 
