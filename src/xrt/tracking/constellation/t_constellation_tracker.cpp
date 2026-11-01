@@ -17,6 +17,7 @@
 #include "constellation/correspondence_search.h"
 
 #include "t_constellation_tracker_internal.hpp"
+#include "t_ct_timing.h"
 #include "t_constellation_tracker_dataset.hpp"
 
 #ifdef XRT_FEATURE_RERUN
@@ -939,6 +940,7 @@ Camera::pushPose(CameraSample &camera_sample,
 {
 	// We should never find two poses for the same device in a single frame
 	assert(device_state.found_pose.has_value() == false);
+	ct_timing_add(CT_TIMING_FRAME_AGE_POSE, os_monotonic_get_ns() - camera_sample.timestamp_ns);
 
 	ConstellationTracker *tracker = this->tracker;
 
@@ -1566,7 +1568,9 @@ constellation_tracker_camera_slow_thread(void *ptr)
 		os_thread_helper_unlock(&camera->slow_processing_thread);
 
 		if (auto sample = maybe_sample) {
+			int64_t start_ns = os_monotonic_get_ns();
 			camera->processSampleSlow(*sample);
+			ct_timing_add(CT_TIMING_SLOW, os_monotonic_get_ns() - start_ns);
 		}
 
 		os_thread_helper_lock(&camera->slow_processing_thread);
@@ -1591,7 +1595,10 @@ constellation_tracker_camera_fast_thread(void *ptr)
 		os_thread_helper_unlock(&camera->fast_processing_thread);
 
 		if (auto sample = maybe_sample) {
-			if (camera->processSampleFast(*sample)) {
+			int64_t start_ns = os_monotonic_get_ns();
+			bool failed = camera->processSampleFast(*sample);
+			ct_timing_add(CT_TIMING_FAST, os_monotonic_get_ns() - start_ns);
+			if (failed) {
 				CT_TRACE(camera->tracker,
 				         "Fast processing for camera %p failed, deferring to slow thread",
 				         (void *)camera);
@@ -1613,6 +1620,7 @@ constellation_tracker_camera_push_blobs(t_blob_sink *tbs, t_blob_observation *tb
 	ConstellationTracker *tracker = camera->tracker;
 
 	CT_TRACE(tracker, "Received blob observation at %" PRIi64 " with %u blobs", tbo->timestamp_ns, tbo->num_blobs);
+	ct_timing_add(CT_TIMING_FRAME_AGE_BLOBS, os_monotonic_get_ns() - tbo->timestamp_ns);
 
 	if (tbo->num_blobs == 0) {
 		CT_TRACE(tracker, "No blobs in observation, skipping processing");

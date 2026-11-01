@@ -29,6 +29,7 @@
 #include "math/m_api.h"
 
 #include "t_rift_blobwatch.h"
+#include "t_ct_timing.h"
 
 #ifdef XRT_FEATURE_RERUN
 #include "constellation_tracker_rerun_blobwatch.h"
@@ -698,7 +699,9 @@ t_rift_blobwatch_push_frame(struct xrt_frame_sink *sink, struct xrt_frame *frame
 	struct t_rift_blobwatch *bw = container_of(sink, struct t_rift_blobwatch, frame_sink);
 
 	struct blobservation *output;
+	int64_t start_ns = os_monotonic_get_ns();
 	blobwatch_process(bw, frame, &output);
+	ct_timing_add(CT_TIMING_BLOBWATCH, os_monotonic_get_ns() - start_ns);
 
 	if (bw->target_sink == NULL) {
 		blobwatch_release_observation(bw, output);
