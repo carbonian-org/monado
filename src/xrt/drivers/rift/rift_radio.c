@@ -75,61 +75,46 @@ touch_pose_plausible(struct rift_touch_controller *controller, int64_t at_ns, co
 	return m_vec3_len(d) <= debug_get_float_option_rift_touch_max_reach();
 }
 
-//! The yaw (about +Y) of a rotation: where it turns the forward axis, in the horizontal plane.
-static float
-quat_yaw(const struct xrt_quat *q)
-{
-	struct xrt_vec3 fwd = {0.0f, 0.0f, -1.0f};
-	struct xrt_vec3 r;
-	math_quat_rotate_vec3(q, &fwd, &r);
-	return atan2f(-r.x, -r.z);
-}
-
 /*!
- * Moves the IMU-to-tracker yaw offset toward what a fresh, plausible optical orientation says, a little at a time
- * (5% a call: a few hundred milliseconds to settle, an outlier barely moves it). The first one sets it outright.
+ * Moves the IMU-to-tracker world offset toward what a fresh, plausible optical orientation says: offset =
+ * tracked * imu^-1 (left-multiplied: a world frame change, the same for any hand orientation), slerped 5% a call
+ * (a few hundred milliseconds to settle; an outlier barely moves it). The first one sets it outright.
  */
 static void
-touch_update_yaw_offset(struct rift_touch_controller *controller,
-                        const struct xrt_quat *imu_q,
-                        const struct xrt_quat *tracked_q,
-                        bool orientation_tracked)
+touch_update_world_offset(struct rift_touch_controller *controller,
+                          const struct xrt_quat *imu_q,
+                          const struct xrt_quat *tracked_q,
+                          bool orientation_tracked)
 {
 	if (!orientation_tracked) {
 		return;
 	}
 	struct xrt_quat inv_imu;
-	struct xrt_quat diff;
+	struct xrt_quat target;
 	math_quat_invert(imu_q, &inv_imu);
-	math_quat_rotate(tracked_q, &inv_imu, &diff);
-	float target = quat_yaw(&diff);
+	math_quat_rotate(tracked_q, &inv_imu, &target);
+	math_quat_normalize(&target);
 
-	if (!controller->have_yaw_offset) {
-		controller->yaw_offset = target;
-		controller->have_yaw_offset = true;
+	if (!controller->have_world_offset) {
+		controller->world_offset = target;
+		controller->have_world_offset = true;
 		return;
 	}
-	float d = target - controller->yaw_offset;
-	while (d > (float)M_PI) {
-		d -= 2.0f * (float)M_PI;
-	}
-	while (d < -(float)M_PI) {
-		d += 2.0f * (float)M_PI;
-	}
-	controller->yaw_offset += 0.05f * d;
+	struct xrt_quat next;
+	math_quat_slerp(&controller->world_offset, &target, 0.05f, &next);
+	math_quat_normalize(&next);
+	controller->world_offset = next;
 }
 
 static void
-touch_apply_yaw_offset(struct rift_touch_controller *controller, const struct xrt_quat *imu_q, struct xrt_quat *out)
+touch_apply_world_offset(struct rift_touch_controller *controller, const struct xrt_quat *imu_q, struct xrt_quat *out)
 {
-	if (!controller->have_yaw_offset) {
+	if (!controller->have_world_offset) {
 		*out = *imu_q;
 		return;
 	}
-	struct xrt_quat yaw;
-	struct xrt_vec3 up = {0.0f, 1.0f, 0.0f};
-	math_quat_from_angle_vector(controller->yaw_offset, &up, &yaw);
-	math_quat_rotate(&yaw, imu_q, out);
+	math_quat_rotate(&controller->world_offset, imu_q, out);
+	math_quat_normalize(out);
 }
 
 /*!
@@ -221,8 +206,8 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 				const struct xrt_quat imu_q = relation->pose.orientation;
 				if (touch_pose_plausible(controller, at_timestamp_ns, &tracked) &&
 				    touch_speed_plausible(controller, at_timestamp_ns, &tracked)) {
-					// Position from the tracker; its orientation only nudges the IMU's yaw offset.
-					touch_update_yaw_offset(controller, &imu_q, &tracked.pose.orientation,
+					// Position from the tracker; its orientation only nudges the IMU's world offset.
+					touch_update_world_offset(controller, &imu_q, &tracked.pose.orientation,
 					                        (tracked.relation_flags &
 					                         XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT) != 0);
 					relation->pose.position = tracked.pose.position;
@@ -240,7 +225,7 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 					relation->relation_flags |= XRT_SPACE_RELATION_POSITION_VALID_BIT;
 				}
 				// The orientation is the IMU's, in the tracker's frame (once the offset is known).
-				touch_apply_yaw_offset(controller, &imu_q, &relation->pose.orientation);
+				touch_apply_world_offset(controller, &imu_q, &relation->pose.orientation);
 				relation->angular_velocity = ang_vel;
 			}
 		}

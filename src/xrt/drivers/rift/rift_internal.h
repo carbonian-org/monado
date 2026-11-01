@@ -752,12 +752,13 @@ struct rift_touch_controller
 	//! Since when tracked poses have been rejected in a row (0: none is): past 300 ms the new place is taken.
 	int64_t rejecting_since_ns;
 	/*!
-	 * The yaw (about +Y, radians) that turns the controller's own IMU orientation into the tracker's frame. The
-	 * orientation always comes from the IMU (smooth, alive under the desk); the tracker only nudges this offset,
-	 * slowly, while its pose is fresh and plausible: an optical orientation jump never reaches the hand.
+	 * The rotation from the IMU fusion's world frame to the tracker's (a whole rotation: the tracker's origin is a
+	 * sensor, tilted from gravity, so it is not a yaw alone). The orientation always comes from the IMU (smooth,
+	 * alive under the desk) through it; the tracker only nudges it, slowly, while its pose is fresh and plausible:
+	 * an optical orientation jump never reaches the hand, and twisting the wrist cannot change it.
 	 */
-	float yaw_offset;
-	bool have_yaw_offset;
+	struct xrt_quat world_offset;
+	bool have_world_offset;
 	struct m_relation_history *constellation_relation_history;
 
 	bool constellation_mutex_created;
