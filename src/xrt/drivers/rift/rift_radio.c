@@ -1509,6 +1509,12 @@ rift_radio_update_touch_haptics(struct rift_hmd *hmd, enum rift_radio_device_typ
 		return 0;
 	}
 
+	// Asleep or out of range (no IMU lately): it cannot answer, and each try would hold the radio thread.
+	int64_t last_imu = __atomic_load_n(&controller->last_imu_receive_ns, __ATOMIC_RELAXED);
+	if (last_imu == 0 || now - last_imu > RIFT_TOUCH_STALE_NS) {
+		return 0;
+	}
+
 	// Haptic duration has elapsed, turn it off
 	if (now > controller->input.haptic.end_time_ns) {
 		if (controller->input.haptic.set_enabled) {

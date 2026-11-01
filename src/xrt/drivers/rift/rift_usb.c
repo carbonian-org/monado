@@ -10,6 +10,8 @@
 #include "xrt/xrt_byte_order.h"
 
 #include "rift_usb.h"
+#include "os/os_time.h"
+#include "util/u_time.h"
 
 #include <errno.h>
 
@@ -295,12 +297,20 @@ rift_send_radio_data(struct rift_hmd *hmd, struct rift_radio_cmd_report *cmd, ui
 	return 0;
 }
 
+//! How long a blocking radio command waits for its answer.
+#define RIFT_RADIO_CMD_TIMEOUT_NS (250 * U_TIME_1MS_IN_NS)
+
 int
 rift_get_radio_cmd_response(struct rift_hmd *hmd, bool wait, bool radio_hid)
 {
 	unsigned char buffer[REPORT_MAX_SIZE] = {0};
 	int result;
 
+	/*
+	 * A blocking wait is bounded (carbonian): a controller asleep or out of range may never answer, and this loop
+	 * then spun on forever in the radio thread, freezing the other controller's data and the service's shutdown.
+	 */
+	timepoint_ns give_up_ns = os_monotonic_get_ns() + RIFT_RADIO_CMD_TIMEOUT_NS;
 	do {
 		result = rift_get_report(hmd, radio_hid, FEATURE_REPORT_RADIO_CONTROL, buffer, sizeof(buffer));
 		if (result < 1) {
@@ -311,6 +321,11 @@ rift_get_radio_cmd_response(struct rift_hmd *hmd, bool wait, bool radio_hid)
 		// If this isn't a blocking wait and we got an "in progress" response, early return
 		if (!wait && (buffer[3] & 0x80)) {
 			return -EINPROGRESS;
+		}
+		if ((buffer[3] & 0x80) && os_monotonic_get_ns() > give_up_ns) {
+			HMD_WARN(hmd, "Radio command still in progress after %d ms, giving up",
+			         (int)(RIFT_RADIO_CMD_TIMEOUT_NS / U_TIME_1MS_IN_NS));
+			return -ETIMEDOUT;
 		}
 	} while (buffer[3] & 0x80);
 
