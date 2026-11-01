@@ -900,6 +900,43 @@ rift_touch_controller_handle_radio_input_report(struct rift_hmd *hmd,
 	os_mutex_unlock(&controller->input.mutex);
 }
 
+/*!
+ * The controller of @p device_type, created (and added to the HMD's devices) the first time it is asked for:
+ * by its first radio message, or up front by @ref rift_radio_create_touch_controllers.
+ */
+static struct rift_touch_controller *
+touch_controller_get_or_create(struct rift_hmd *hmd, enum rift_radio_device_type device_type)
+{
+	size_t touch_index = rift_radio_device_type_to_touch_index(device_type);
+
+	struct rift_touch_controller *controller = hmd->radio_state.touch_controllers[touch_index];
+	if (controller != NULL) {
+		return controller;
+	}
+
+	controller = hmd->radio_state.touch_controllers[touch_index] =
+	    rift_touch_controller_create(hmd, device_type, hmd->xfctx);
+	if (controller == NULL) {
+		HMD_ERROR(hmd, "Failed to create touch controller for device type %d", device_type);
+		return NULL;
+	}
+
+	HMD_INFO(hmd, "Created touch controller for device type %d", device_type);
+
+	os_mutex_lock(&hmd->device_mutex);
+	hmd->devices[hmd->device_count++] = &controller->base;
+	os_mutex_unlock(&hmd->device_mutex);
+
+	return controller;
+}
+
+void
+rift_radio_create_touch_controllers(struct rift_hmd *hmd)
+{
+	touch_controller_get_or_create(hmd, RIFT_RADIO_DEVICE_LEFT_TOUCH);
+	touch_controller_get_or_create(hmd, RIFT_RADIO_DEVICE_RIGHT_TOUCH);
+}
+
 int
 rift_radio_handle_read(struct rift_hmd *hmd)
 {
@@ -957,25 +994,9 @@ rift_radio_handle_read(struct rift_hmd *hmd)
 		case RIFT_RADIO_DEVICE_LEFT_TOUCH:
 		case RIFT_RADIO_DEVICE_RIGHT_TOUCH:
 		case RIFT_RADIO_DEVICE_TRACKED_OBJECT: {
-			size_t touch_index = rift_radio_device_type_to_touch_index(message.device_type);
-
-			struct rift_touch_controller *controller = hmd->radio_state.touch_controllers[touch_index];
-
+			struct rift_touch_controller *controller = touch_controller_get_or_create(hmd, message.device_type);
 			if (controller == NULL) {
-				controller = hmd->radio_state.touch_controllers[touch_index] =
-				    rift_touch_controller_create(hmd, message.device_type, hmd->xfctx);
-
-				if (controller == NULL) {
-					HMD_ERROR(hmd, "Failed to create touch controller for device type %d",
-					          message.device_type);
-					continue;
-				}
-
-				HMD_INFO(hmd, "Created touch controller for device type %d", message.device_type);
-
-				os_mutex_lock(&hmd->device_mutex);
-				hmd->devices[hmd->device_count++] = &controller->base;
-				os_mutex_unlock(&hmd->device_mutex);
+				continue;
 			}
 
 			if (!rift_radio_read_device_serial(hmd, message.device_type, controller->base.serial,
