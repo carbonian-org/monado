@@ -1203,6 +1203,11 @@ updateDeviceRelationHistoryLocked(SensorFusion *fusion)
 	(void)reckonToLatestImu(fusion, *solve);
 }
 
+//! How long the fusion waits after a camera sample for the other cameras' samples of the same exposure.
+constexpr timepoint_ns kGatherWindowNs = 2 * U_TIME_1MS_IN_NS;
+//! Samples this close in time are from the same exposure (the sensors expose in sync).
+constexpr timepoint_ns kSameExposureNs = 2 * U_TIME_1MS_IN_NS;
+
 extern "C" void *
 thread_runner(void *ptr)
 {
@@ -1240,6 +1245,49 @@ thread_runner(void *ptr)
 			// Shutdown wakes us the same way work does, so just exit out if we're no longer supposed to run
 			if (!os_thread_helper_is_running_locked(&fusion->thread)) {
 				break;
+			}
+		}
+
+		/*
+		 * One solve per exposure, not per camera (carbonian): the cameras expose together but their samples
+		 * arrive a fraction of a millisecond apart, and each arrival woke a ~0.9 ms solve. Wait up to
+		 * kGatherWindowNs after the last arrival for the other cameras' samples of the newest exposure, unless
+		 * as many cameras as ever delivered one exposure for this device have already.
+		 */
+		if (std::any_of(queue.begin(), queue.end(), is_ready(now_ns, latest_imu_ts_ns))) {
+			// Track which cameras delivered each exposure, across solves.
+			for (const auto &sample : queue) {
+				uint32_t bit = 1u << (sample.camera_index & 31);
+				if (fusion->exposure_ts != 0 &&
+				    std::llabs(sample.timestamp_ns - fusion->exposure_ts) <= kSameExposureNs) {
+					fusion->exposure_cameras |= bit;
+				} else if (sample.timestamp_ns > fusion->exposure_ts) {
+					fusion->exposure_ring_pos = (fusion->exposure_ring_pos + 1) % 64;
+					fusion->exposure_ts = sample.timestamp_ns;
+					fusion->exposure_cameras = bit;
+				}
+				fusion->exposure_camera_counts[fusion->exposure_ring_pos] =
+				    (uint8_t)__builtin_popcount(fusion->exposure_cameras);
+			}
+			uint32_t expected = 1;
+			for (uint8_t c : fusion->exposure_camera_counts) {
+				expected = std::max<uint32_t>(expected, c);
+			}
+
+			// Cameras of the newest exposure still waiting in the queue or already folded in.
+			uint32_t have = (uint32_t)__builtin_popcount(fusion->exposure_cameras);
+
+			timepoint_ns since_push_ns = now_ns - fusion->last_push_ns;
+			if (have < expected && since_push_ns < kGatherWindowNs) {
+				timepoint_ns until_ns = fusion->last_push_ns + kGatherWindowNs;
+				struct timespec ts;
+				clock_gettime(CLOCK_REALTIME, &ts); // the condition variable's clock
+				int64_t wait_ns = until_ns - now_ns;
+				ts.tv_nsec += (long)wait_ns;
+				ts.tv_sec += ts.tv_nsec / 1000000000L;
+				ts.tv_nsec %= 1000000000L;
+				pthread_cond_timedwait(&fusion->thread.cond, &fusion->thread.mutex, &ts);
+				continue; // look again: more samples, or the window is over
 			}
 		}
 
@@ -2792,6 +2840,7 @@ SensorFusion::pushCameraSample(constellation::ConstellationTracker *tracker, con
 	}
 
 	this->sample_queue.push_back(sample);
+	this->last_push_ns = os_monotonic_get_ns();
 
 	// Adding samples automatically marks dirty, we don't do it in here. Just wake.
 	this->wakeThreadLocked();

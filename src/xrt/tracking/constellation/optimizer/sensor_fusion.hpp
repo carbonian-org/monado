@@ -471,6 +471,17 @@ public: // Fields
 	 */
 	uint64_t num_queued_samples_dropped{0};
 
+	//! When the last camera sample was queued (host time), for gathering one exposure's samples in a solve.
+	timepoint_ns last_push_ns{0};
+
+	//! The newest exposure seen (sample timestamp) and the cameras that delivered it so far (bit per camera).
+	timepoint_ns exposure_ts{0};
+	uint32_t exposure_cameras{0};
+
+	//! Cameras that delivered each of the last exposures (ring): the fusion waits for as many as the most.
+	uint8_t exposure_camera_counts[64]{};
+	uint32_t exposure_ring_pos{0};
+
 	//! Whether the current state is dirty and we need to run an optimization
 	bool dirty{false};
 
