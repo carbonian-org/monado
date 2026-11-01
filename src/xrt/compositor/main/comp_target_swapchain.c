@@ -23,6 +23,7 @@
 #include "main/comp_target_swapchain.h"
 
 #include <assert.h>
+#include <time.h>
 #include <stdlib.h>
 
 
@@ -561,6 +562,11 @@ vblank_event_func(struct comp_target *ct, int64_t *out_timestamp_ns)
 	return valid;
 }
 
+DEBUG_GET_ONCE_NUM_OPTION(vblank_event_every, "XRT_COMPOSITOR_VBLANK_EVENT_EVERY", 10)
+
+//! How long before the expected vblank the vblank thread stops sleeping and waits on the event (2 ms).
+#define VBLANK_WAKE_MARGIN_NS (2 * U_TIME_1MS_IN_NS)
+
 static void *
 run_vblank_event_thread(void *ptr)
 {
@@ -574,6 +580,10 @@ run_vblank_event_thread(void *ptr)
 
 	// Try to raise priority of this thread.
 	u_try_to_set_realtime_priority_on_thread(U_LOGGING_INFO, "VBlank Events");
+
+	// Our own copy of the last vblank (the compositor consumes last_vblank_ns), for the sleep before the next.
+	int64_t prev_vblank_ns = 0;
+	int64_t frames_since_event = 0;
 
 	os_thread_helper_lock(&cts->vblank.event_thread);
 
@@ -594,6 +604,16 @@ run_vblank_event_thread(void *ptr)
 		// We should wait for a vblank event.
 		cts->vblank.should_wait = false;
 
+		/*
+		 * Only every XRT_COMPOSITOR_VBLANK_EVENT_EVERY-th frame (10): registering a display event costs
+		 * ~1 ms of CPU in some drivers (NVIDIA), ~10% of a CPU at 90 Hz when done every frame, and the
+		 * pacing only needs the vblank to stay in phase (it predicts with the frame period in between).
+		 */
+		int64_t every = debug_get_num_option_vblank_event_every();
+		if (every > 1 && (++frames_since_event % every) != 0) {
+			continue;
+		}
+
 		if (!cts->vblank.event_active) {
 			cts->vblank.event_active = true;
 			continue;
@@ -602,8 +622,31 @@ run_vblank_event_thread(void *ptr)
 		// Unlock while waiting.
 		os_thread_helper_unlock(&cts->vblank.event_thread);
 
+		/*
+		 * Sleep until shortly before the next expected vblank, then wait on the event's fence: some drivers
+		 * (NVIDIA) wait on that fence by spinning, which kept this thread at ~12% of a CPU waiting most of
+		 * every frame. The event is registered after the sleep, still before its vblank, so the timestamp
+		 * is as exact as before; a late wake-up only measures the following vblank.
+		 */
+		int64_t period_ns = ct->c->settings.nominal_frame_interval_ns;
+		if (prev_vblank_ns != 0 && period_ns > 0) {
+			int64_t now_ns = os_monotonic_get_ns();
+			int64_t periods = (now_ns - prev_vblank_ns) / period_ns + 1;
+			int64_t wake_ns = prev_vblank_ns + periods * period_ns - VBLANK_WAKE_MARGIN_NS;
+			if (wake_ns > now_ns) {
+				struct timespec ts = {
+				    .tv_sec = (time_t)(wake_ns / U_TIME_1S_IN_NS),
+				    .tv_nsec = (long)(wake_ns % U_TIME_1S_IN_NS),
+				};
+				clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
+			}
+		}
+
 		int64_t when_ns = 0;
 		bool valid = vblank_event_func(ct, &when_ns);
+		if (valid) {
+			prev_vblank_ns = when_ns;
+		}
 
 		// Just keep swimming.
 		os_thread_helper_lock(&cts->vblank.event_thread);
