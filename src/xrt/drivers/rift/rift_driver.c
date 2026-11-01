@@ -1574,10 +1574,17 @@ rift_add_to_constellation_tracker(struct rift_hmd *hmd, struct t_constellation_t
 
 	// Touch controllers whose calibration (their LED model) has arrived join now; the others join when it
 	// does (rift_touch_controller_add_to_constellation, from the radio).
+	// Every controller moves to the tracker's origin now, even one whose LED model has not arrived: the
+	// builder sets the tracking origins' offsets and the space graph right after this, and a controller still
+	// on the headset's old untracked origin would stay there, getting that origin's default offset
+	// (+-0.2, 1.3, -0.5 m, u_builder_setup_tracking_origins) instead of the tracker's: hands half a metre off.
 	os_mutex_lock(&hmd->device_mutex);
 	for (int i = 0; i < RADIO_STATE_TOUCH_CONTROLLERS_LEN; ++i) {
 		struct rift_touch_controller *controller = hmd->radio_state.touch_controllers[i];
 		if (controller != NULL) {
+			if (controller->device_type != RIFT_RADIO_DEVICE_TRACKED_OBJECT) {
+				controller->base.tracking_origin = tracking_origin;
+			}
 			rift_touch_controller_add_to_constellation(hmd, controller);
 		}
 	}
