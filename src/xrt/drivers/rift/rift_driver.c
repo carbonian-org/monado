@@ -47,6 +47,7 @@
 #include <stdio.h>
 #include <assert.h>
 #include <inttypes.h>
+#include <errno.h>
 
 #include "rift_internal.h"
 #include "rift_usb.h"
@@ -378,15 +379,14 @@ rift_usb_thread_radio_tick(struct rift_hmd *hmd)
 		return result;
 	}
 
+	// Only a failing read of the radio's USB device ends the radio thread: a command a controller does not answer
+	// (timeout, busy) is that controller's problem, not the radio's.
 	result = rift_radio_handle_command(hmd);
-	if (result < 0) {
+	if (result < 0 && result != -ETIMEDOUT && result != -EBUSY && result != -EINPROGRESS) {
 		return result;
 	}
 
-	result = rift_radio_handle_haptics(hmd);
-	if (result < 0) {
-		return result;
-	}
+	(void)rift_radio_handle_haptics(hmd);
 
 	return 0;
 }

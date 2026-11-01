@@ -228,11 +228,29 @@ rift_touch_controller_get_tracked_pose(struct xrt_device *xdev,
 	struct xrt_quat rec_imu_q = XRT_QUAT_IDENTITY;
 	bool rec_plausible = false, rec_speed_ok = false, rec_have = false;
 
-	if (imu_fusion_get_prediction(controller->input.imu_fusion, (uint64_t)at_timestamp_ns,
+	/*
+	 * No IMU sample for RIFT_TOUCH_STALE_NS (the controller asleep, out of radio range, or the radio stalled):
+	 * the orientation is the last one, not extrapolated with the last angular velocity, which spun the hand on
+	 * and on. Not flagged tracked then.
+	 */
+	int64_t imu_age_ns = (int64_t)os_monotonic_get_ns() -
+	                     __atomic_load_n(&controller->last_imu_receive_ns, __ATOMIC_RELAXED);
+	bool imu_stale = imu_age_ns > RIFT_TOUCH_STALE_NS;
+	int64_t predict_ns = at_timestamp_ns;
+	if (imu_stale && controller->input.last_imu_sample.timestamp_ns != 0 &&
+	    controller->input.last_imu_sample.timestamp_ns < predict_ns) {
+		predict_ns = controller->input.last_imu_sample.timestamp_ns;
+	}
+
+	if (imu_fusion_get_prediction(controller->input.imu_fusion, (uint64_t)predict_ns,
 	                              &relation->pose.orientation, &relation->angular_velocity) == 0) {
 		relation->relation_flags = XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
 		                           XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT |
 		                           XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
+		if (imu_stale) {
+			relation->angular_velocity = (struct xrt_vec3)XRT_VEC3_ZERO;
+			relation->relation_flags = XRT_SPACE_RELATION_ORIENTATION_VALID_BIT;
+		}
 
 		if (controller->use_constellation) {
 			// Asleep (no IMU for RIFT_TOUCH_STALE_NS): the tracker stops searching for it until it wakes.
@@ -1487,7 +1505,7 @@ rift_radio_update_touch_haptics(struct rift_hmd *hmd, enum rift_radio_device_typ
 
 	struct rift_touch_controller *controller = hmd->radio_state.touch_controllers[touch_index];
 
-	if (controller == NULL) {
+	if (controller == NULL || now < controller->input.haptic.backoff_until_ns) {
 		return 0;
 	}
 
@@ -1546,8 +1564,18 @@ rift_radio_handle_haptics(struct rift_hmd *hmd)
 		}
 
 		if (result < 0) {
-			HMD_ERROR(hmd, "Failed to update haptics for device type %d, reason %d", to_check[i], result);
-			return result;
+			/*
+			 * A controller not answering a haptics command (-ETIMEDOUT) is not the radio failing: this used
+			 * to be returned to the radio thread, which then ended, and both controllers froze until the
+			 * service restarted (a fast stream of haptic pulses, a dart gun on automatic, hit it). Logged,
+			 * and that controller gets no haptics for a moment.
+			 */
+			HMD_WARN(hmd, "Failed to update haptics for device type %d, reason %d", to_check[i], result);
+			size_t touch_index = rift_radio_device_type_to_touch_index(to_check[i]);
+			struct rift_touch_controller *c = hmd->radio_state.touch_controllers[touch_index];
+			if (c != NULL) {
+				c->input.haptic.backoff_until_ns = now + 100 * U_TIME_1MS_IN_NS;
+			}
 		}
 	}
 

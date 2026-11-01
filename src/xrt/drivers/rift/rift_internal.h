@@ -837,6 +837,8 @@ struct rift_touch_controller
 			bool set_enabled;
 			float set_amplitude;
 			bool set_high_freq;
+			//! After a failed haptics command, none until then.
+			timepoint_ns backoff_until_ns;
 		} haptic;
 	} input;
 
