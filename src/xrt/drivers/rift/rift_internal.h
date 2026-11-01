@@ -745,6 +745,10 @@ struct rift_touch_controller
 
 	//! When (os_monotonic) its last IMU sample arrived: older than RIFT_TOUCH_STALE_NS, it is asleep or lost.
 	int64_t last_imu_receive_ns;
+
+	//! Raw IMU samples to a CSV, with RIFT_IMU_RECORD_DIR (@ref rift_imu_record_open); NULL otherwise.
+	FILE *imu_record;
+	uint32_t imu_record_lines;
 	//! The last tracked pose that passed the guards (fresh IMU, within reach of the head): held when one fails.
 	struct xrt_space_relation last_good_relation;
 	bool have_last_good;
@@ -947,6 +951,10 @@ struct rift_hmd
 	uint64_t exposure_history_pushed;
 
 	struct m_imu_3dof fusion;
+
+	//! Raw IMU samples to a CSV, with RIFT_IMU_RECORD_DIR (@ref rift_imu_record_open); NULL otherwise.
+	FILE *imu_record;
+	uint32_t imu_record_lines;
 	struct m_clock_windowed_skew_tracker *clock_tracker;
 
 	timepoint_ns last_keepalive_time;
@@ -1106,6 +1114,26 @@ bool
 rift_touch_calibration_parse(const char *calibration_data,
                              size_t calibration_size,
                              struct rift_touch_controller_calibration *out_calibration);
+
+
+/*!
+ * Opens <RIFT_IMU_RECORD_DIR>/<name>.csv for raw IMU samples, with its header, or returns NULL when the option is
+ * not set. One writer per file (the device's own thread).
+ */
+FILE *
+rift_imu_record_open(const char *name);
+
+/*!
+ * Writes one IMU sample to @p file: device time, host time at receipt, accel, gyro (calibrated, device frame) and
+ * the driver's own fused orientation after it.
+ */
+void
+rift_imu_record_write(FILE *file,
+                      uint32_t *lines,
+                      int64_t device_ns,
+                      const struct xrt_vec3 *accel,
+                      const struct xrt_vec3 *gyro,
+                      const struct xrt_quat *orientation);
 
 #ifdef __cplusplus
 } // extern "C"

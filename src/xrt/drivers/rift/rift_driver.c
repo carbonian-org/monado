@@ -67,6 +67,7 @@ DEBUG_GET_ONCE_FLOAT_OPTION(rift_startup_wait_time, "RIFT_STARTUP_WAIT_TIME", 5.
 DEBUG_GET_ONCE_BOOL_OPTION(rift_enable_back_strap_leds, "RIFT_ENABLE_BACK_STRAP_LEDS", false)
 DEBUG_GET_ONCE_BOOL_OPTION(rift_touch_create_early, "RIFT_TOUCH_CREATE_EARLY", true)
 DEBUG_GET_ONCE_FLOAT_OPTION(rift_hmd_max_speed, "RIFT_HMD_MAX_SPEED", 3.0f)
+DEBUG_GET_ONCE_OPTION(rift_imu_record_dir, "RIFT_IMU_RECORD_DIR", NULL)
 
 //! LEDs further behind the origin than this, along the device's backward (+Z) axis, are considered part of the back
 //! strap and disabled by @ref rift_upload_back_strap_disable_pattern.
@@ -270,7 +271,13 @@ rift_sensor_thread_tick(struct rift_hmd *hmd)
 				// update the IMU for that sample
 				m_imu_3dof_update(&hmd->fusion, sample_local_timestamp_ns, &accel, &gyro);
 			}
+			struct xrt_quat fused = hmd->fusion.rot;
 			os_thread_helper_unlock(&hmd->sensor_thread);
+
+			if (hmd->imu_record != NULL) {
+				rift_imu_record_write(hmd->imu_record, &hmd->imu_record_lines,
+				                      sample_local_timestamp_ns, &accel, &gyro, &fused);
+			}
 
 			if (hmd->constellation_imu_sink && xrt_atomic_s32_load(&hmd->optical_tracking_idle) == 0) {
 				xrt_sink_push_imu(hmd->constellation_imu_sink,
@@ -780,6 +787,42 @@ rift_fill_in_distortion_inputs(struct rift_hmd *hmd)
  *
  */
 
+FILE *
+rift_imu_record_open(const char *name)
+{
+	const char *dir = debug_get_option_rift_imu_record_dir();
+	if (dir == NULL || dir[0] == '\0') {
+		return NULL;
+	}
+	char path[1024];
+	snprintf(path, sizeof(path), "%s/%s.csv", dir, name);
+	FILE *file = fopen(path, "w");
+	if (file == NULL) {
+		U_LOG_W("Could not open %s for the IMU record", path);
+		return NULL;
+	}
+	fprintf(file, "device_ns,host_ns,ax,ay,az,gx,gy,gz,qx,qy,qz,qw\n");
+	U_LOG_I("Recording IMU samples to %s", path);
+	return file;
+}
+
+void
+rift_imu_record_write(FILE *file,
+                      uint32_t *lines,
+                      int64_t device_ns,
+                      const struct xrt_vec3 *accel,
+                      const struct xrt_vec3 *gyro,
+                      const struct xrt_quat *orientation)
+{
+	fprintf(file, "%" PRIi64 ",%" PRIi64 ",%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n", device_ns,
+	        (int64_t)os_monotonic_get_ns(), accel->x, accel->y, accel->z, gyro->x, gyro->y, gyro->z,
+	        orientation->x, orientation->y, orientation->z, orientation->w);
+	// A flush every ~quarter second: the service may be stopped by a signal.
+	if (++*lines % 256 == 0) {
+		fflush(file);
+	}
+}
+
 static void
 rift_hmd_destroy(struct xrt_device *xdev)
 {
@@ -916,6 +959,11 @@ rift_frame_node_destroy(struct xrt_frame_node *node)
 {
 	struct rift_hmd *hmd = rift_hmd_from_node(node);
 
+	if (hmd->imu_record != NULL) {
+		fclose(hmd->imu_record);
+		hmd->imu_record = NULL;
+	}
+
 	if (hmd->constellation_tracker) {
 		t_constellation_tracker_remove_device(hmd->constellation_tracker, hmd->constellation_device_id);
 	}
@@ -1009,6 +1057,8 @@ rift_devices_create(struct os_hid_device *hmd_dev,
 
 	// Mark mutex as not initialized yet
 	hmd->device_count = -1;
+
+	hmd->imu_record = rift_imu_record_open("imu_hmd");
 
 	hmd->variant = variant;
 	hmd->hmd_dev = hmd_dev;

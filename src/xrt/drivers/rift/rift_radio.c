@@ -394,6 +394,11 @@ rift_touch_controller_node_destroy(struct xrt_frame_node *node)
 		os_mutex_destroy(&controller->constellation_mutex);
 	}
 
+	if (controller->imu_record != NULL) {
+		fclose(controller->imu_record);
+		controller->imu_record = NULL;
+	}
+
 	if (controller->radio_data.calibration_body_json) {
 		free(controller->radio_data.calibration_body_json);
 	}
@@ -578,6 +583,11 @@ rift_touch_controller_create(struct rift_hmd *hmd,
 	default: break; return controller;
 	}
 	controller->base.name = XRT_DEVICE_TOUCH_CONTROLLER_RIFT_CV1;
+
+	if (device_type == RIFT_RADIO_DEVICE_LEFT_TOUCH || device_type == RIFT_RADIO_DEVICE_RIGHT_TOUCH) {
+		controller->imu_record =
+		    rift_imu_record_open(device_type == RIFT_RADIO_DEVICE_LEFT_TOUCH ? "imu_touch_left" : "imu_touch_right");
+	}
 
 	m_relation_history_create(&controller->constellation_relation_history);
 
@@ -1143,6 +1153,15 @@ rift_touch_controller_handle_radio_input_report(struct rift_hmd *hmd,
 	struct xrt_vec3 gyro_variance = {0.01, 0.01, 0.01};
 	imu_fusion_incorporate_gyros_and_accelerometer(controller->input.imu_fusion, imu_sample.timestamp_ns, &gyro,
 	                                               &gyro_variance, &accel, &accel_variance, NULL);
+
+	if (controller->imu_record != NULL) {
+		struct xrt_quat fused = XRT_QUAT_IDENTITY;
+		struct xrt_vec3 angular;
+		imu_fusion_get_prediction(controller->input.imu_fusion, (uint64_t)imu_sample.timestamp_ns, &fused,
+		                          &angular);
+		rift_imu_record_write(controller->imu_record, &controller->imu_record_lines, imu_sample.timestamp_ns,
+		                      &accel, &gyro, &fused);
+	}
 
 	os_mutex_unlock(&controller->input.mutex);
 }
