@@ -8,12 +8,12 @@
  *
  * Modelled on the debug image target: the compositor renders into images of its own. After each frame the image is
  * copied to host memory and written, with a small header (frame number, the head's pose at the display time, the time),
- * to the encoder (the header on its descriptor 3, the pixels on its standard input) (devtools/vr/phone/phone-encode), which encodes H.264 with the GPU's NVENC and
+ * to the encoder (the header on its descriptor 3, the pixels on its standard input) (carbonian-vr-phone-encode, the carbonian-vr-phone package), which encodes H.264 with the GPU's NVENC and
  * sends it to the phone's app over USB tethering. The pose lets the phone reproject the picture with its own, faster
  * gyroscope (timewarp). Nothing is shown on the Dell, so the compositor can run on any GPU, the NVIDIA one included
  * (no window to present to: the graphics queue is enough).
  *
- * XRT_COMPOSITOR_FORCE_PHONE=1 selects it. XRT_PHONE_ENCODER names the encoder program (default phone-encode, from
+ * XRT_COMPOSITOR_FORCE_PHONE=1 selects it. XRT_PHONE_ENCODER names the encoder program (default carbonian-vr-phone-encode, from
  * the PATH), XRT_PHONE_ARGS gives it extra arguments (e.g. "--host 192.168.87.220 --bitrate 40M").
  * Each frame: on descriptor 3 'PHF1', frame id (u32), time ns (u64), pose qx qy qz qw px py pz (7 x f32), width, height
  * (u32 each); on the standard input width*height RGBA bytes.
@@ -99,7 +99,7 @@ struct phone_target
 	} prof;
 };
 
-DEBUG_GET_ONCE_OPTION(phone_encoder, "XRT_PHONE_ENCODER", "phone-encode")
+DEBUG_GET_ONCE_OPTION(phone_encoder, "XRT_PHONE_ENCODER", "carbonian-vr-phone-encode")
 DEBUG_GET_ONCE_OPTION(phone_args, "XRT_PHONE_ARGS", "")
 
 
