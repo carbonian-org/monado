@@ -72,6 +72,15 @@ if(XRT_BUILD_DRIVER_DEPTHAI)
 	list(APPEND ENABLED_DRIVERS depthai)
 endif()
 
+# Carbonian's gaze from the desktop's mouse (XR_EXT_eye_gaze_interaction): see carbonian_pointer/cp_device.c
+if(XRT_BUILD_DRIVER_RIFT)
+	add_library(
+		drv_carbonian_pointer STATIC carbonian_pointer/cp_device.c carbonian_pointer/cp_interface.h
+		)
+	target_link_libraries(drv_carbonian_pointer PRIVATE xrt-interfaces aux_util aux_os aux_math)
+	target_include_directories(drv_carbonian_pointer INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
+
 if(XRT_BUILD_DRIVER_SIMULATED)
 	add_library(
 		drv_simulated STATIC simulated/simulated_controller.c simulated/simulated_hmd.c

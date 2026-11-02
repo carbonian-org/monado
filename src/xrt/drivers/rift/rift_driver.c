@@ -62,6 +62,9 @@
 
 DEBUG_GET_ONCE_LOG_OPTION(rift_log, "RIFT_LOG", U_LOGGING_WARN)
 DEBUG_GET_ONCE_FLOAT_OPTION(rift_override_icd_mm, "RIFT_OVERRIDE_ICD", -1.0f)
+// Carbonian: the lens model's scale (metres on the panel a unit of tan angle), for a world that looks too near or too
+// far (vr.conf lens_scale): under 1 a wider field of view, everything a little smaller and farther
+DEBUG_GET_ONCE_FLOAT_OPTION(rift_lens_scale, "RIFT_LENS_SCALE", 1.0f)
 DEBUG_GET_ONCE_BOOL_OPTION(rift_use_firmware_distortion, "RIFT_USE_FIRMWARE_DISTORTION", false)
 DEBUG_GET_ONCE_BOOL_OPTION(rift_power_override, "RIFT_POWER_OVERRIDE", false)
 DEBUG_GET_ONCE_FLOAT_OPTION(rift_startup_wait_time, "RIFT_STARTUP_WAIT_TIME", 5.0f)
@@ -170,7 +173,11 @@ rift_sensor_thread_tick(struct rift_hmd *hmd)
 			// round to nearest half mm
 			iad_mm = roundf(iad_mm * 2.0f) / 2.0f;
 
-			// convert to meters
+			// convert to meters; said in the log when it changes (the slider moved), to check the scale of the world
+			if (fabsf(hmd->default_icd - iad_mm / 1000.0f) > 0.0009f) {
+				HMD_WARN(hmd, "IPD from the slider: %.1f mm (ADC %d)%s", iad_mm, (int)report.cv1.iad_adc_value,
+				         hmd->icd_override_m >= 0.0f ? ", overridden by RIFT_OVERRIDE_ICD" : "");
+			}
 			hmd->default_icd = iad_mm / 1000.0f;
 		}
 
@@ -848,8 +855,11 @@ rift_fill_in_distortion_inputs(struct rift_hmd *hmd)
 	            data->chromatic_abberation[3],
 	        },
 	    .max_r = data->max_r,
-	    .meters_per_tan_angle = data->meters_per_tan_angle_at_center,
+	    .meters_per_tan_angle = data->meters_per_tan_angle_at_center * debug_get_float_option_rift_lens_scale(),
 	};
+	if (debug_get_float_option_rift_lens_scale() != 1.0f) {
+		HMD_WARN(hmd, "Lens scale %.3f (RIFT_LENS_SCALE)", debug_get_float_option_rift_lens_scale());
+	}
 }
 
 /*

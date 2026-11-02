@@ -30,6 +30,12 @@ struct u_sink_gate
 
 	//! 1 while frames pass, 0 while they are dropped.
 	xrt_atomic_s32_t open;
+
+	//! While closed, one frame passes every this many ns (0: none); see u_sink_gate_set_closed_interval.
+	xrt_atomic_s64_t closed_interval_ns;
+
+	//! The timestamp of the last frame passed while closed (only the pushing thread touches it).
+	int64_t last_closed_pass_ns;
 };
 
 static void
@@ -38,7 +44,11 @@ gate_push_frame(struct xrt_frame_sink *xfs, struct xrt_frame *xf)
 	struct u_sink_gate *g = (struct u_sink_gate *)xfs;
 
 	if (xrt_atomic_s32_load(&g->open) == 0) {
-		return;
+		int64_t interval = xrt_atomic_s64_load(&g->closed_interval_ns);
+		if (interval <= 0 || xf->timestamp - g->last_closed_pass_ns < interval) {
+			return;
+		}
+		g->last_closed_pass_ns = xf->timestamp;
 	}
 
 	g->downstream->push_frame(g->downstream, xf);
@@ -68,6 +78,12 @@ void
 u_sink_gate_set_open(struct u_sink_gate *gate, bool open)
 {
 	xrt_atomic_s32_store(&gate->open, open ? 1 : 0);
+}
+
+void
+u_sink_gate_set_closed_interval(struct u_sink_gate *gate, int64_t interval_ns)
+{
+	xrt_atomic_s64_store(&gate->closed_interval_ns, interval_ns);
 }
 
 bool

@@ -393,6 +393,9 @@ ipc_handle_system_compositor_get_view_config(volatile struct ipc_client_state *i
 	return xrt_syscomp_get_view_config(ics->server->xsysc, view_type, out_view_config);
 }
 
+static void
+optical_tracking_use(volatile struct ipc_client_state *ics, bool use);
+
 xrt_result_t
 ipc_handle_session_create(volatile struct ipc_client_state *ics,
                           const struct xrt_session_info *xsi,
@@ -440,6 +443,10 @@ ipc_handle_session_create(volatile struct ipc_client_state *ics,
 
 	ics->xs = xs;
 	ics->xc = xcn != NULL ? &xcn->base : NULL;
+
+	// The cameras start looking as soon as a session exists, not only once it begins: finding the headset takes a
+	// moment, and the app's first frames want its position (ended or destroyed, the session gives it back).
+	optical_tracking_use(ics, true);
 
 	if (ics->xc != NULL) {
 		xrt_syscomp_set_state(                 //
@@ -514,9 +521,10 @@ ipc_server_session_activity(volatile struct ipc_client_state *ics, bool running)
 	if (ics->session_counted == running) {
 		return;
 	}
-	// The desktop's own session (carbonian-shell in VR, "vr home") is not a VR app: counting it would keep the hook
-	// "on" for as long as the shell is in the headset.
-	if (running && strcmp((const char *)ics->client_state.info.application_name, "carbonian-shell") == 0) {
+	// The desktop's own session (the shell in VR, "vr home": carbonian-vr-home, started by carbonian-shell) is not a
+	// VR app: counting it would keep the hook "on" for as long as the shell is in the headset.
+	const char *name = (const char *)ics->client_state.info.application_name;
+	if (running && (strcmp(name, "carbonian-vr-home") == 0 || strcmp(name, "carbonian-shell") == 0)) {
 		return;
 	}
 	ics->session_counted = running;
@@ -529,10 +537,8 @@ ipc_server_session_activity(volatile struct ipc_client_state *ics, bool running)
 }
 
 static void
-session_uses_optical_tracking(volatile struct ipc_client_state *ics, bool use)
+optical_tracking_use(volatile struct ipc_client_state *ics, bool use)
 {
-	ipc_server_session_activity(ics, use);
-
 	const enum xrt_device_feature_type type = XRT_DEVICE_FEATURE_OPTICAL_TRACKING;
 
 	if (ics->device_feature_used[type] == use) {
@@ -546,6 +552,13 @@ session_uses_optical_tracking(volatile struct ipc_client_state *ics, bool use)
 	} else if (xret != XRT_ERROR_FEATURE_NOT_SUPPORTED && xret != XRT_ERROR_NOT_IMPLEMENTED) {
 		IPC_WARN(ics->server, "Optical tracking %s failed: %d", use ? "in use" : "out of use", xret);
 	}
+}
+
+static void
+session_uses_optical_tracking(volatile struct ipc_client_state *ics, bool use)
+{
+	ipc_server_session_activity(ics, use);
+	optical_tracking_use(ics, use);
 }
 
 xrt_result_t

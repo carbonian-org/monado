@@ -33,6 +33,7 @@
 #include "b_system_devices.h"
 
 #include "rift/rift_interface.h"
+#include "carbonian_pointer/cp_interface.h"
 
 #ifdef XRT_BUILD_DRIVER_RIFT_SENSOR
 #include "rift_sensor/rift_sensor_interface.h"
@@ -109,6 +110,9 @@ DEBUG_GET_ONCE_LOG_OPTION(rift_log, "RIFT_LOG", U_LOGGING_WARN)
 DEBUG_GET_ONCE_BOOL_OPTION(rift_prober_enable, "RIFT_PROBER_ENABLE", DEFAULT_ENABLE)
 DEBUG_GET_ONCE_BOOL_OPTION(rift_prober_constellation_tracking, "RIFT_PROBER_CONSTELLATION_TRACKING", false)
 DEBUG_GET_ONCE_BOOL_OPTION(rift_prober_tracking_on_demand, "RIFT_PROBER_TRACKING_ON_DEMAND", false)
+// With tracking on demand, frames per second each sensor still gives the tracker while no session runs (the IMU too):
+// it keeps the headset, so a session starts with it tracked. 0: none (idle costs nothing).
+DEBUG_GET_ONCE_NUM_OPTION(rift_idle_tracking_hz, "RIFT_IDLE_TRACKING_HZ", 5)
 
 #undef DEFAULT_ENABLE
 
@@ -494,17 +498,20 @@ rift_optical_tracking_in_use(void *data, enum xrt_device_feature_type type, bool
 {
 	struct rift_builder *rb = (struct rift_builder *)data;
 
-	// The IMU samples first on resume, the frames first on idle: the tracker never gets frames without IMU.
-	if (in_use && rb->hmd != NULL) {
+	// The IMU samples first on resume, the frames first on idle: the tracker never gets frames without IMU. With an
+	// idle watch (RIFT_IDLE_TRACKING_HZ) the IMU keeps going and a few frames a second pass the closed gates.
+	const bool watch = debug_get_num_option_rift_idle_tracking_hz() > 0;
+	if ((in_use || watch) && rb->hmd != NULL) {
 		rift_set_optical_tracking_in_use(rb->hmd, true);
 	}
 	for (size_t i = 0; i < rb->num_tracking_gates; i++) {
 		u_sink_gate_set_open(rb->tracking_gates[i], in_use);
 	}
-	if (!in_use && rb->hmd != NULL) {
+	if (!in_use && !watch && rb->hmd != NULL) {
 		rift_set_optical_tracking_in_use(rb->hmd, false);
 	}
-	RIFT_INFO(rb, "Optical tracking %s (%zu sensors)", in_use ? "on: a session runs" : "idle: no session",
+	RIFT_INFO(rb, "Optical tracking %s (%zu sensors)",
+	          in_use ? "on: a session runs" : watch ? "watching: no session, a few frames a second" : "idle: no session",
 	          rb->num_tracking_gates);
 
 	return XRT_SUCCESS;
@@ -788,13 +795,31 @@ rift_open_system_impl(struct xrt_builder *xb,
 			struct b_system_devices_static *bsysds = b_system_devices_static(xsysd);
 			bsysds->feature_callback = rift_optical_tracking_in_use;
 			bsysds->feature_callback_data = rb;
-			if (rb->hmd != NULL) {
-				rift_set_optical_tracking_in_use(rb->hmd, false);
+			int64_t hz = debug_get_num_option_rift_idle_tracking_hz();
+			for (size_t i = 0; i < rb->num_tracking_gates; i++) {
+				u_sink_gate_set_closed_interval(rb->tracking_gates[i], hz > 0 ? U_TIME_1S_IN_NS / hz : 0);
 			}
-			RIFT_INFO(rb, "Optical tracking on demand: idle until a session runs");
+			if (rb->hmd != NULL) {
+				rift_set_optical_tracking_in_use(rb->hmd, hz > 0);
+			}
+			if (hz > 0) {
+				RIFT_INFO(rb, "Optical tracking on demand: %d frames a second until a session runs", (int)hz);
+			} else {
+				RIFT_INFO(rb, "Optical tracking on demand: idle until a session runs");
+			}
 		}
 	}
 #endif
+
+	// The desktop's mouse as the gaze for apps (XR_EXT_eye_gaze_interaction), CARBONIAN_GAZE: mouse, head, off. Made
+	// last: it shares the head's tracking origin, which the constellation tracker has replaced by now.
+	if (tbo->head != NULL && tbo->eyes == NULL && xsysd->static_xdev_count < ARRAY_SIZE(xsysd->static_xdevs)) {
+		struct xrt_device *gaze = carbonian_pointer_create(tbo->head);
+		if (gaze != NULL) {
+			xsysd->static_xdevs[xsysd->static_xdev_count++] = gaze;
+			tbo->eyes = gaze;
+		}
+	}
 
 	return XRT_SUCCESS;
 

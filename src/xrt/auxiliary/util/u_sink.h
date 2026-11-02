@@ -168,6 +168,13 @@ u_sink_gate_create(struct xrt_frame_context *xfctx,
 void
 u_sink_gate_set_open(struct u_sink_gate *gate, bool open);
 
+/*!
+ * While closed, one frame still passes every @p interval_ns (0, the default: none): what is behind the gate keeps a
+ * slow watch (a tracker that does not lose what it tracks) at a fraction of the cost. Safe from any thread.
+ */
+void
+u_sink_gate_set_closed_interval(struct u_sink_gate *gate, int64_t interval_ns);
+
 bool
 u_sink_gate_is_open(struct u_sink_gate *gate);
 

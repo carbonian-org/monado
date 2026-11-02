@@ -175,7 +175,7 @@ if(XRT_BUILD_DRIVER_REMOTE)
 endif()
 
 if(XRT_BUILD_DRIVER_RIFT)
-	target_link_libraries(target_lists PRIVATE drv_rift)
+	target_link_libraries(target_lists PRIVATE drv_rift drv_carbonian_pointer)
 endif()
 
 if(XRT_BUILD_DRIVER_RIFT_SENSOR)

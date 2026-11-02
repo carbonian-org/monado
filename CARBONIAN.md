@@ -21,6 +21,11 @@ What it changes, for the Oculus Rift CV1 on a seated desk:
 - Cost: the deep search rate-limited and time-budgeted, one Ceres thread per fusion solve, one solve per exposure,
   the vblank thread sleeping and registering every 10th frame (NVIDIA), real-time threads at the priority the user
   may take, threads named (and names cut to Linux's 15 characters).
+- The desktop's mouse as the gaze for apps (XR_EXT_eye_gaze_interaction): drivers/carbonian_pointer, a direction
+  round the head the compositor's mouse turns (CARBONIAN_GAZE mouse|head|off); optical tracking from the session's
+  creation; an idle watch (RIFT_IDLE_TRACKING_HZ: a few frames a second while no session runs, the headset kept);
+  carbonian-vr-home not counted for XRT_SESSION_HOOK; the CV1's IPD reading logged; RIFT_LENS_SCALE (a test knob:
+  away from 1 the world swims, the lens model is right as it is).
 - Recording for offline work: RIFT_IMU_RECORD_DIR (raw IMU, the Touch poses given out), CONSTELLATION_TRACKER_TIMING.
 
 Worth proposing upstream (each needs an account on gitlab.freedesktop.org): the tracking origin ordering, the IMU
