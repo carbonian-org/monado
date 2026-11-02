@@ -8,15 +8,15 @@
  *
  * Modelled on the debug image target: the compositor renders into images of its own. After each frame the image is
  * copied to host memory and written, with a small header (frame number, the head's pose at the display time, the time),
- * to the standard input of the encoder (devtools/vr/phone/phone-encode), which encodes H.264 with the GPU's NVENC and
+ * to the encoder (the header on its descriptor 3, the pixels on its standard input) (devtools/vr/phone/phone-encode), which encodes H.264 with the GPU's NVENC and
  * sends it to the phone's app over USB tethering. The pose lets the phone reproject the picture with its own, faster
  * gyroscope (timewarp). Nothing is shown on the Dell, so the compositor can run on any GPU, the NVIDIA one included
  * (no window to present to: the graphics queue is enough).
  *
  * XRT_COMPOSITOR_FORCE_PHONE=1 selects it. XRT_PHONE_ENCODER names the encoder program (default phone-encode, from
  * the PATH), XRT_PHONE_ARGS gives it extra arguments (e.g. "--host 192.168.87.220 --bitrate 40M").
- * Each frame on the pipe: 'PHF1', frame id (u32), time ns (u64), pose qx qy qz qw (4 x f32), px py pz (3 x f32),
- * width, height (u32 each), then width*height RGBA bytes.
+ * Each frame: on descriptor 3 'PHF1', frame id (u32), time ns (u64), pose qx qy qz qw px py pz (7 x f32), width, height
+ * (u32 each); on the standard input width*height RGBA bytes.
  *
  * @ingroup comp_main
  */
@@ -86,10 +86,17 @@ struct phone_target
 	struct
 	{
 		pid_t pid;
-		int fd; //!< Its standard input; -1 when it is not running.
+		int fd;      //!< Its standard input, the pixels; -1 when it is not running.
+		int meta_fd; //!< Its descriptor 3, the frame headers.
 		uint32_t frame;
 		bool warned;
 	} enc;
+
+	//! Where the time goes, summed over a few seconds (ns).
+	struct
+	{
+		int64_t gpu_wait, write, frames, since;
+	} prof;
 };
 
 DEBUG_GET_ONCE_OPTION(phone_encoder, "XRT_PHONE_ENCODER", "phone-encode")
@@ -109,6 +116,10 @@ enc_stop(struct phone_target *pt)
 		close(pt->enc.fd);
 		pt->enc.fd = -1;
 	}
+	if (pt->enc.meta_fd >= 0) {
+		close(pt->enc.meta_fd);
+		pt->enc.meta_fd = -1;
+	}
 	if (pt->enc.pid > 0) {
 		waitpid(pt->enc.pid, NULL, 0);
 		pt->enc.pid = 0;
@@ -120,11 +131,14 @@ enc_start(struct phone_target *pt, uint32_t w, uint32_t h)
 {
 	struct comp_compositor *c = pt->base.c;
 
-	int p[2];
-	if (pipe(p) != 0) {
+	// Two pipes: the pixels (the encoder's standard input, handed straight on to ffmpeg, no copy in between; as large
+	// a buffer as an ordinary user may have) and the frame headers (descriptor 3).
+	int p[2], m[2];
+	if (pipe(p) != 0 || pipe(m) != 0) {
 		COMP_ERROR(c, "phone: pipe: %s", strerror(errno));
 		return;
 	}
+	fcntl(p[1], F_SETPIPE_SZ, 1 << 20);
 
 	char size[32], fps[16];
 	snprintf(size, sizeof size, "%ux%u", w, h);
@@ -149,19 +163,26 @@ enc_start(struct phone_target *pt, uint32_t w, uint32_t h)
 		COMP_ERROR(c, "phone: fork: %s", strerror(errno));
 		close(p[0]);
 		close(p[1]);
+		close(m[0]);
+		close(m[1]);
 		free(extra);
 		return;
 	}
 	if (pid == 0) {
 		dup2(p[0], 0);
+		dup2(m[0], 3);
 		close(p[0]);
 		close(p[1]);
+		close(m[0]);
+		close(m[1]);
 		execvp(argv[0], argv);
 		fprintf(stderr, "phone: cannot run %s: %s\n", argv[0], strerror(errno));
 		_exit(127);
 	}
 	free(extra);
 	close(p[0]);
+	close(m[0]);
+	pt->enc.meta_fd = m[1];
 	signal(SIGPIPE, SIG_IGN); // an encoder that ends is a lost phone, not a dead compositor
 	pt->enc.pid = pid;
 	pt->enc.fd = p[1];
@@ -227,7 +248,7 @@ enc_send(struct phone_target *pt, int64_t display_time_ns)
 	put_u32(head + 44, pt->base.width);
 	put_u32(head + 48, pt->base.height);
 
-	if (!write_all(pt->enc.fd, head, sizeof head) || !write_all(pt->enc.fd, pt->readback.map, pt->readback.size)) {
+	if (!write_all(pt->enc.meta_fd, head, sizeof head) || !write_all(pt->enc.fd, pt->readback.map, pt->readback.size)) {
 		if (!pt->enc.warned) {
 			COMP_WARN(c, "phone: the encoder is gone; frames are dropped");
 			pt->enc.warned = true;
@@ -386,6 +407,7 @@ readback_and_send(struct phone_target *pt, struct vk_bundle_queue *queue, uint32
 	    .pCommandBuffers = &pt->readback.cmd,
 	};
 
+	int64_t t_a = os_monotonic_get_ns();
 	os_mutex_lock(&queue->mutex);
 	VkResult ret = vk->vkQueueSubmit(queue->queue, 1, &si, pt->readback.fence);
 	os_mutex_unlock(&queue->mutex);
@@ -399,7 +421,20 @@ readback_and_send(struct phone_target *pt, struct vk_bundle_queue *queue, uint32
 		return;
 	}
 
+	int64_t t_b = os_monotonic_get_ns();
 	enc_send(pt, display_time_ns);
+	int64_t t_c = os_monotonic_get_ns();
+
+	pt->prof.gpu_wait += t_b - t_a;
+	pt->prof.write += t_c - t_b;
+	pt->prof.frames++;
+	if (t_c - pt->prof.since > 3000000000LL) {
+		COMP_INFO(pt->base.c, "phone: %.1f frames/s; per frame: waiting for the GPU %.1f ms, writing to the encoder %.1f ms",
+		          pt->prof.frames * 1e9 / (double)(t_c - pt->prof.since), pt->prof.gpu_wait / 1e6 / pt->prof.frames,
+		          pt->prof.write / 1e6 / pt->prof.frames);
+		memset(&pt->prof, 0, sizeof pt->prof);
+		pt->prof.since = t_c;
+	}
 }
 
 
@@ -729,6 +764,7 @@ target_create(struct comp_compositor *c)
 
 	pt->index = -1;
 	pt->enc.fd = -1;
+	pt->enc.meta_fd = -1;
 
 	u_var_add_root(pt, "Phone output", true);
 	u_var_add_native_images_debug(pt, &pt->target.unid, "Image");
