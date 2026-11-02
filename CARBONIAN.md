@@ -34,3 +34,8 @@ SCHED_FIFO at the platform maximum.
 - A phone as the head (SIMULATED_PHONE=1, drivers/simulated): the simulated HMD takes its orientation from the phone's game
   rotation vector over USB tethering (the app listens on :7701, the driver connects to the USB interface's neighbour, or
   SIMULATED_PHONE_HOST), yaw straightened at each connection; the app and its tools are carbonian devtools/vr/phone.
+- A phone compositor target (XRT_COMPOSITOR_FORCE_PHONE=1, compositor/main/comp_window_phone.c): no window, nothing presented (so
+  it runs on the NVIDIA GPU's graphics queue); after each frame the image is copied to host memory and written, with the frame id, the
+  head's pose at the display time and the time, to an encoder (XRT_PHONE_ENCODER, carbonian devtools/vr/phone/phone-encode: NVENC H.264
+  over USB tethering to the phone's app). The simulated HMD takes the phone's size and 90 degrees per eye when SIMULATED_PHONE is on.
+

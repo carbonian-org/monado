@@ -448,13 +448,22 @@ simulated_hmd_create(enum simulated_movement movement, const struct xrt_pose *ce
 	info.display.h_meters = 0.07f;
 	info.lens_horizontal_separation_meters = 0.13f / 2.0f;
 	info.lens_vertical_position_meters = 0.07f / 2.0f;
+	if (hmd->phone.enabled) {
+		// Carbonian: a 6.7 inch 20:9 phone in a holder: each eye gets half of 2400x1080
+		info.display.w_pixels = 2400;
+		info.display.h_pixels = 1080;
+		info.display.w_meters = 0.155f;
+		info.display.h_meters = 0.070f;
+		info.lens_horizontal_separation_meters = 0.062f;
+		info.lens_vertical_position_meters = 0.035f;
+	}
 
 	if (hmd->base.hmd->view_count == 1) {
 		info.fov[0] = 120.0f * (M_PI / 180.0f);
 		ret = u_device_setup_one_eye(&hmd->base, &info);
 	} else if (hmd->base.hmd->view_count == 2) {
-		info.fov[0] = 85.0f * (M_PI / 180.0f);
-		info.fov[1] = 85.0f * (M_PI / 180.0f);
+		info.fov[0] = (hmd->phone.enabled ? 90.0f : 85.0f) * (M_PI / 180.0f);
+		info.fov[1] = (hmd->phone.enabled ? 90.0f : 85.0f) * (M_PI / 180.0f);
 		ret = u_device_setup_split_side_by_side(&hmd->base, &info);
 	} else {
 		U_LOG_E("Invalid view count");

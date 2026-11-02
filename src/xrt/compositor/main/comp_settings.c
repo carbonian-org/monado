@@ -27,6 +27,7 @@ DEBUG_GET_ONCE_OPTION(nvidia_display, "XRT_COMPOSITOR_FORCE_NVIDIA_DISPLAY", NUL
 DEBUG_GET_ONCE_NUM_OPTION(vk_display, "XRT_COMPOSITOR_FORCE_VK_DISPLAY", -1)
 DEBUG_GET_ONCE_BOOL_OPTION(force_xcb, "XRT_COMPOSITOR_FORCE_XCB", false)
 DEBUG_GET_ONCE_BOOL_OPTION(force_wayland, "XRT_COMPOSITOR_FORCE_WAYLAND", false)
+DEBUG_GET_ONCE_BOOL_OPTION(force_phone, "XRT_COMPOSITOR_FORCE_PHONE", false)
 DEBUG_GET_ONCE_NUM_OPTION(force_gpu_index, "XRT_COMPOSITOR_FORCE_GPU_INDEX", -1)
 DEBUG_GET_ONCE_NUM_OPTION(force_client_gpu_index, "XRT_COMPOSITOR_FORCE_CLIENT_GPU_INDEX", -1)
 DEBUG_GET_ONCE_NUM_OPTION(desired_mode, "XRT_COMPOSITOR_DESIRED_MODE", -1)
@@ -189,7 +190,9 @@ comp_settings_init(struct comp_settings *s, struct xrt_device *xdev)
 		s->target_identifier = "x11_direct";
 	}
 
-	if (debug_get_bool_option_force_wayland_direct()) {
+	if (debug_get_bool_option_force_phone()) {
+		s->target_identifier = "phone"; // Carbonian: no window, the picture goes to a phone
+	} else if (debug_get_bool_option_force_wayland_direct()) {
 		s->target_identifier = "direct_wayland";
 	}
 

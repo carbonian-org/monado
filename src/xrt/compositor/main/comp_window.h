@@ -33,6 +33,7 @@ extern "C" {
  * @ingroup comp_main
  */
 extern const struct comp_target_factory comp_target_factory_debug_image;
+extern const struct comp_target_factory comp_target_factory_phone;
 
 #ifdef VK_USE_PLATFORM_XCB_KHR
 

@@ -842,6 +842,7 @@ const struct comp_target_factory *ctfs[] = {
     &comp_target_factory_vk_display,
 #endif
     &comp_target_factory_debug_image,
+    &comp_target_factory_phone,
 };
 
 static void

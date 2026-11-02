@@ -21,6 +21,7 @@ add_library(
 	comp_target_swapchain.h
 	comp_window.h
 	comp_window_debug_image.c
+	comp_window_phone.c
 	comp_mirror_to_debug_gui.c
 	comp_mirror_to_debug_gui.h
 	)
