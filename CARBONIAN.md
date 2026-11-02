@@ -31,3 +31,6 @@ What it changes, for the Oculus Rift CV1 on a seated desk:
 Worth proposing upstream (each needs an account on gitlab.freedesktop.org): the tracking origin ordering, the IMU
 tilt, the radio thread ending on any error and its unbounded wait, the vblank thread on NVIDIA, the Ceres pool size,
 SCHED_FIFO at the platform maximum.
+- A phone as the head (SIMULATED_PHONE=1, drivers/simulated): the simulated HMD takes its orientation from the phone's game
+  rotation vector over USB tethering (the app listens on :7701, the driver connects to the USB interface's neighbour, or
+  SIMULATED_PHONE_HOST), yaw straightened at each connection; the app and its tools are carbonian devtools/vr/phone.
