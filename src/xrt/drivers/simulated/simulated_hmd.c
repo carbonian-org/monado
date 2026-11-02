@@ -74,6 +74,7 @@ struct simulated_hmd
 		uint64_t latest_ns;       //!< When the last packet arrived (monotonic), 0 before the first.
 		struct xrt_quat recenter; //!< Yaw taken off so the phone's heading at the first packet is straight ahead.
 		bool have_recenter;
+		bool recenter_dirty; //!< The recentring is to be sent to the phone (it reprojects with it).
 		uint64_t packets;
 		char host[64]; //!< SIMULATED_PHONE_HOST; empty: the USB interface's neighbour
 		int port;
@@ -196,6 +197,28 @@ phone_thread(void *ptr)
 		uint8_t buf[PHONE_PACKET * 8];
 		size_t have = 0;
 		while (os_thread_helper_is_running(&hmd->phone.oth)) {
+			// The yaw taken off at the first packet goes to the phone: 'RCTR', x y z w (big endian floats). With it the app
+			// finds the head's pose in this runtime's frame from its own sensors, for the timewarp.
+			os_mutex_lock(&hmd->phone.lock);
+			bool send_r = hmd->phone.recenter_dirty;
+			struct xrt_quat rq = hmd->phone.recenter;
+			hmd->phone.recenter_dirty = false;
+			os_mutex_unlock(&hmd->phone.lock);
+			if (send_r) {
+				uint8_t out[20] = {'R', 'C', 'T', 'R'};
+				const float v[4] = {rq.x, rq.y, rq.z, rq.w};
+				for (int k = 0; k < 4; k++) {
+					uint32_t u;
+					memcpy(&u, &v[k], 4);
+					out[4 + k * 4] = (uint8_t)(u >> 24);
+					out[5 + k * 4] = (uint8_t)(u >> 16);
+					out[6 + k * 4] = (uint8_t)(u >> 8);
+					out[7 + k * 4] = (uint8_t)u;
+				}
+				if (send(c, out, sizeof out, MSG_NOSIGNAL) < 0) {
+					break;
+				}
+			}
 			struct pollfd cp = {.fd = c, .events = POLLIN};
 			if (poll(&cp, 1, 200) <= 0) {
 				continue;
@@ -253,6 +276,7 @@ phone_orientation(struct simulated_hmd *hmd, struct xrt_quat *out)
 		math_quat_from_angle_vector(-yaw, &up, &y);
 		hmd->phone.recenter = y;
 		hmd->phone.have_recenter = true;
+		hmd->phone.recenter_dirty = true;
 	}
 	struct xrt_quat r = hmd->phone.recenter;
 	os_mutex_unlock(&hmd->phone.lock);
