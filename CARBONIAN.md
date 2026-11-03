@@ -43,4 +43,7 @@ SCHED_FIFO at the platform maximum.
   synchronous, so a frame's pose is paired with it exactly; a thread sends from a one-message mailbox (a stalled phone costs frames, not
   latency; a second without taking data drops the connection and the next frame is an IDR). Without the headers, or without NVENC, the
   target keeps handing its frames to the encoder program (ffmpeg).
+- A recording tap in the phone target: while $XDG_RUNTIME_DIR/carbonian-vr-phone-record exists, its first line names a file the encoded units (both
+  eyes side by side, no lens distortion) are appended to as a raw H.264 stream, starting on a key frame (looked at every 30 frames); frames are
+  encoded while recording even with no phone. `carbonian-vr-phone record --eye left|right|both` uses it.
 

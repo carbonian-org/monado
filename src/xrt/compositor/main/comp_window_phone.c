@@ -111,6 +111,8 @@ struct phone_target
 		atomic_bool need_idr;
 		atomic_bool connected;
 		char host[64];
+		FILE *rec;        //!< The recording tap: the units as encoded (see nv_rec_poll).
+		unsigned rec_poll;
 	} nv;
 #endif
 
@@ -391,6 +393,10 @@ nv_sender(void *ptr)
 static void
 nv_stop(struct phone_target *pt)
 {
+	if (pt->nv.rec != NULL) {
+		fclose(pt->nv.rec);
+		pt->nv.rec = NULL;
+	}
 	if (pt->nv.running) {
 		pthread_mutex_lock(&pt->nv.lock);
 		pt->nv.running = false;
@@ -447,12 +453,52 @@ nv_start(struct phone_target *pt, uint32_t w, uint32_t h)
 	return true;
 }
 
+/*!
+ * The recording tap: while the file $XDG_RUNTIME_DIR/carbonian-vr-phone-record exists, its first line names a file the encoded units
+ * (both eyes, 2400x1080 side by side, no lens distortion: what the compositor drew) are appended to as a raw H.264 stream, from a key
+ * frame; when it goes, the file is closed. `carbonian-vr-phone record` writes it, waits, removes it and cuts the eye out. Looked at every
+ * 30 frames. Frames are encoded while recording even if no phone is there.
+ */
+static bool
+nv_rec_poll(struct phone_target *pt)
+{
+	if (pt->nv.rec_poll++ % 30 != 0) {
+		return pt->nv.rec != NULL;
+	}
+	const char *dir = getenv("XDG_RUNTIME_DIR");
+	char ctl[256];
+	snprintf(ctl, sizeof ctl, "%s/carbonian-vr-phone-record", dir != NULL && dir[0] != '\0' ? dir : "/tmp");
+	FILE *f = fopen(ctl, "r");
+	if (f == NULL) {
+		if (pt->nv.rec != NULL) {
+			fclose(pt->nv.rec);
+			pt->nv.rec = NULL;
+			COMP_INFO(pt->base.c, "phone: recording ended");
+		}
+		return false;
+	}
+	char path[512] = "";
+	if (fgets(path, sizeof path, f) != NULL) {
+		path[strcspn(path, "\r\n")] = '\0';
+	}
+	fclose(f);
+	if (pt->nv.rec == NULL && path[0] != '\0') {
+		pt->nv.rec = fopen(path, "wb");
+		if (pt->nv.rec != NULL) {
+			atomic_store(&pt->nv.need_idr, true); // the file starts on a key frame
+			COMP_INFO(pt->base.c, "phone: recording the encoded stream to %s", path);
+		}
+	}
+	return pt->nv.rec != NULL;
+}
+
 //! Encodes the frame in the readback buffer and leaves its message (length, header, unit) for the sender.
 static void
 nv_send(struct phone_target *pt, int64_t display_time_ns)
 {
-	if (!atomic_load(&pt->nv.connected)) {
-		return; // nobody to show it to: nothing is encoded
+	bool recording = nv_rec_poll(pt);
+	if (!atomic_load(&pt->nv.connected) && !recording) {
+		return; // nobody to show it to and nothing to record: nothing is encoded
 	}
 	struct comp_compositor *c = pt->base.c;
 
@@ -470,6 +516,13 @@ nv_send(struct phone_target *pt, int64_t display_time_ns)
 			pt->enc.warned = true;
 		}
 		return;
+	}
+
+	if (pt->nv.rec != NULL) {
+		fwrite(pt->nv.au, 1, n, pt->nv.rec);
+	}
+	if (!atomic_load(&pt->nv.connected)) {
+		return; // only the recording wanted this frame
 	}
 
 	// 4 bytes big endian: the rest's length; then 40 bytes little endian: frame, time, the pose (qx qy qz qw px py pz); then the unit
