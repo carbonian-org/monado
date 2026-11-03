@@ -33,10 +33,17 @@ phone_nvenc_create(uint32_t width, uint32_t height, uint32_t fps, uint32_t bitra
 
 /*!
  * Encodes one frame; the access unit is copied to @p out (at most @p cap bytes). Returns its length, 0 on failure.
+ * @p stride is the bytes between the rows of @p rgba: wider than the encoder's width, the left part of the picture is what is encoded.
  * @p force_idr makes it a key frame (a new viewer needs one).
  */
 size_t
-phone_nvenc_encode(struct phone_nvenc *e, const uint8_t *rgba, bool force_idr, uint32_t frame_id, uint8_t *out, size_t cap);
+phone_nvenc_encode(struct phone_nvenc *e,
+                   const uint8_t *rgba,
+                   size_t stride,
+                   bool force_idr,
+                   uint32_t frame_id,
+                   uint8_t *out,
+                   size_t cap);
 
 void
 phone_nvenc_destroy(struct phone_nvenc *e);

@@ -111,6 +111,8 @@ struct phone_target
 		atomic_bool need_idr;
 		atomic_bool connected;
 		char host[64];
+		bool flat;        //!< Only the left half of the picture is encoded.
+		size_t src_stride; //!< The readback's bytes per row.
 		FILE *rec;        //!< The recording tap: the units as encoded (see nv_rec_poll).
 		unsigned rec_poll;
 	} nv;
@@ -426,6 +428,14 @@ nv_start(struct phone_target *pt, uint32_t w, uint32_t h)
 	const char *br = getenv("XRT_PHONE_BITRATE");
 	uint32_t bitrate = br != NULL && atoi(br) > 0 ? (uint32_t)atoi(br) : 25000000u;
 
+	// XRT_PHONE_VIEW=flat: the runtime renders two eyes of the screen's size side by side (the simulated HMD, SIMULATED_PHONE_FLAT), and only the
+	// left one is encoded: the phone shows it over its whole screen (one flat view, all its pixels)
+	const char *vw = getenv("XRT_PHONE_VIEW");
+	pt->nv.flat = vw != NULL && strcmp(vw, "flat") == 0;
+	pt->nv.src_stride = (size_t)w * 4;
+	if (pt->nv.flat) {
+		w /= 2;
+	}
 	pt->nv.nv = phone_nvenc_create(w, h, fps, bitrate, why, sizeof why);
 	if (pt->nv.nv == NULL) {
 		COMP_INFO(c, "phone: NVENC not used: %s; the encoder program instead", why);
@@ -449,7 +459,8 @@ nv_start(struct phone_target *pt, uint32_t w, uint32_t h)
 		nv_stop(pt);
 		return false;
 	}
-	COMP_INFO(c, "phone: NVENC in the compositor, %ux%u at %u fps, %u kbit/s (no ffmpeg)", w, h, fps, bitrate / 1000);
+	COMP_INFO(c, "phone: NVENC in the compositor, %ux%u at %u fps, %u kbit/s (no ffmpeg)%s", w, h, fps, bitrate / 1000,
+	          pt->nv.flat ? ", the left half of the picture (flat view)" : "");
 	return true;
 }
 
@@ -509,7 +520,7 @@ nv_send(struct phone_target *pt, int64_t display_time_ns)
 
 	bool idr = atomic_exchange(&pt->nv.need_idr, false);
 	uint32_t frame = pt->enc.frame++;
-	size_t n = phone_nvenc_encode(pt->nv.nv, pt->readback.map, idr, frame, pt->nv.au, pt->nv.cap);
+	size_t n = phone_nvenc_encode(pt->nv.nv, pt->readback.map, pt->nv.src_stride, idr, frame, pt->nv.au, pt->nv.cap);
 	if (n == 0) {
 		if (!pt->enc.warned) {
 			COMP_WARN(c, "phone: NVENC failed to encode a frame");

@@ -46,4 +46,8 @@ SCHED_FIFO at the platform maximum.
 - A recording tap in the phone target: while $XDG_RUNTIME_DIR/carbonian-vr-phone-record exists, its first line names a file the encoded units (both
   eyes side by side, no lens distortion) are appended to as a raw H.264 stream, starting on a key frame (looked at every 30 frames); frames are
   encoded while recording even with no phone. `carbonian-vr-phone record --eye left|right|both` uses it.
+- A flat view for the phone (SIMULATED_PHONE_FLAT=1, SIMULATED_PHONE_FOV=deg, XRT_PHONE_VIEW=flat): the simulated HMD becomes two eyes the size of the whole screen (4800x1080,
+  each lens at the middle of its half, the flat field of view per eye) and the phone target encodes only the left half (the NVENC input copies a crop: a source stride),
+  so the phone shows one view over all its pixels with no lenses. The home knows only OpenXR's stereo view configuration, so the runtime keeps rendering two eyes
+  (twice the pixels; a real single view needs the home to take PRIMARY_MONO).
 

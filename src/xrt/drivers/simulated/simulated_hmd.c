@@ -480,14 +480,25 @@ simulated_hmd_create(enum simulated_movement movement, const struct xrt_pose *ce
 		info.display.h_meters = 0.070f;
 		info.lens_horizontal_separation_meters = 0.062f;
 		info.lens_vertical_position_meters = 0.035f;
+		if (getenv("SIMULATED_PHONE_FLAT") != NULL) {
+			// A flat view, no lenses: two eyes the size of the whole screen side by side, each lens at the middle of its half (so
+			// each eye's field of view is symmetric); the compositor target encodes the left one (XRT_PHONE_VIEW=flat).
+			info.display.w_pixels = 4800;
+			info.display.w_meters = 0.310f;
+			info.lens_horizontal_separation_meters = 0.155f;
+		}
 	}
 
 	if (hmd->base.hmd->view_count == 1) {
 		info.fov[0] = 120.0f * (M_PI / 180.0f);
 		ret = u_device_setup_one_eye(&hmd->base, &info);
 	} else if (hmd->base.hmd->view_count == 2) {
-		info.fov[0] = (hmd->phone.enabled ? 90.0f : 85.0f) * (M_PI / 180.0f);
-		info.fov[1] = (hmd->phone.enabled ? 90.0f : 85.0f) * (M_PI / 180.0f);
+		float fov_deg = hmd->phone.enabled ? 90.0f : 85.0f;
+		if (hmd->phone.enabled && getenv("SIMULATED_PHONE_FLAT") != NULL && getenv("SIMULATED_PHONE_FOV") != NULL) {
+			fov_deg = (float)atof(getenv("SIMULATED_PHONE_FOV")); // the flat view's horizontal field of view, per eye
+		}
+		info.fov[0] = fov_deg * (M_PI / 180.0f);
+		info.fov[1] = fov_deg * (M_PI / 180.0f);
 		ret = u_device_setup_split_side_by_side(&hmd->base, &info);
 	} else {
 		U_LOG_E("Invalid view count");

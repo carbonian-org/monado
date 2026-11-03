@@ -153,7 +153,13 @@ fail:
 }
 
 size_t
-phone_nvenc_encode(struct phone_nvenc *e, const uint8_t *rgba, bool force_idr, uint32_t frame_id, uint8_t *out, size_t cap)
+phone_nvenc_encode(struct phone_nvenc *e,
+                   const uint8_t *rgba,
+                   size_t stride,
+                   bool force_idr,
+                   uint32_t frame_id,
+                   uint8_t *out,
+                   size_t cap)
 {
 	e->cu->cuCtxPushCurrent(e->ctx);
 	NV_ENC_LOCK_INPUT_BUFFER li = {0};
@@ -165,7 +171,7 @@ phone_nvenc_encode(struct phone_nvenc *e, const uint8_t *rgba, bool force_idr, u
 	}
 	const size_t row = (size_t)e->width * 4;
 	for (uint32_t y = 0; y < e->height; y++) {
-		memcpy((uint8_t *)li.bufferDataPtr + (size_t)y * li.pitch, rgba + (size_t)y * row, row);
+		memcpy((uint8_t *)li.bufferDataPtr + (size_t)y * li.pitch, rgba + (size_t)y * stride, row);
 	}
 	uint32_t pitch = li.pitch;
 	e->fn.nvEncUnlockInputBuffer(e->enc, e->in);
