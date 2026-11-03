@@ -120,4 +120,17 @@ if(ANDROID)
 	target_compile_options(comp_main PRIVATE -Wno-gnu-offsetof-extensions)
 endif()
 
+# Carbonian: the phone target encodes with NVENC called directly when ffnvcodec's headers (MIT, header only) are there; CUDA and
+# NVENC are opened at run time (the NVIDIA driver's libcuda and libnvidia-encode), nothing is linked. Without them the target
+# hands its frames to an encoder program (ffmpeg).
+find_package(PkgConfig QUIET)
+if(PKG_CONFIG_FOUND)
+	pkg_check_modules(FFNVCODEC IMPORTED_TARGET ffnvcodec)
+endif()
+if(FFNVCODEC_FOUND)
+	target_sources(comp_main PRIVATE comp_phone_nvenc.c comp_phone_nvenc.h)
+	target_link_libraries(comp_main PRIVATE PkgConfig::FFNVCODEC ${CMAKE_DL_LIBS})
+	target_compile_definitions(comp_main PRIVATE XRT_HAVE_FFNVCODEC)
+endif()
+
 target_link_libraries(comp_main PRIVATE comp_multi)

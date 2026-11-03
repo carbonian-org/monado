@@ -30,6 +30,18 @@
 
 #include "main/comp_window.h"
 
+#ifdef XRT_HAVE_FFNVCODEC
+#include "main/comp_phone_nvenc.h"
+#include <pthread.h>
+#include <stdatomic.h>
+#include <netdb.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <time.h>
+#endif
+
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -81,6 +93,26 @@ struct phone_target
 		VkFence fence;
 		bool ready;
 	} readback;
+
+#ifdef XRT_HAVE_FFNVCODEC
+	//! NVENC in the compositor (no ffmpeg), and the thread that sends its units to the phone.
+	struct
+	{
+		struct phone_nvenc *nv;
+		uint8_t *au; //!< The unit just encoded.
+		size_t cap;
+		pthread_t thread;
+		bool running;
+		pthread_mutex_t lock;
+		pthread_cond_t cond;
+		uint8_t *msg; //!< The mailbox: the newest message (length, header, unit); a newer one replaces an unsent one.
+		size_t msg_len, msg_cap;
+		atomic_int fd; //!< The phone's socket, -1 while there is no phone.
+		atomic_bool need_idr;
+		atomic_bool connected;
+		char host[64];
+	} nv;
+#endif
 
 	// The encoder process.
 	struct
@@ -222,9 +254,251 @@ put_f32(uint8_t *b, float v)
 	memcpy(b, &v, 4);
 }
 
+#ifdef XRT_HAVE_FFNVCODEC
+/*
+ *
+ * NVENC in the compositor: the unit of a frame goes straight to the phone (no encoder program, no ffmpeg), so the pose in its
+ * header is the one of exactly that frame. A thread of its own sends, from a mailbox that keeps the newest message only: a phone
+ * that stalls costs frames, never latency; after a second without taking data the connection is dropped and made again with an IDR.
+ *
+ */
+
+#define NV_PORT 7702
+
+static bool
+nv_find_phone(char *out, size_t len)
+{
+	// the neighbour of the USB tethering interface (rndis_host, cdc_ncm, cdc_ether)
+	FILE *f = popen("for d in /sys/class/net/*; do case $(basename $(readlink $d/device/driver 2>/dev/null)) in "
+	                "rndis_host|cdc_ncm|cdc_ether) ip -4 neigh show dev $(basename $d) 2>/dev/null | "
+	                "awk '$NF!=\"FAILED\" && $NF!=\"INCOMPLETE\" {print $1; exit}';; esac; done | head -1",
+	                "r");
+	if (f == NULL) {
+		return false;
+	}
+	bool ok = fgets(out, (int)len, f) != NULL;
+	pclose(f);
+	if (ok) {
+		out[strcspn(out, "\r\n")] = '\0';
+	}
+	return ok && out[0] != '\0';
+}
+
+static void
+nv_sleep_ms(long ms)
+{
+	struct timespec ts = {.tv_sec = ms / 1000, .tv_nsec = (ms % 1000) * 1000000L};
+	nanosleep(&ts, NULL);
+}
+
+static void *
+nv_sender(void *ptr)
+{
+	struct phone_target *pt = (struct phone_target *)ptr;
+	struct comp_compositor *c = pt->base.c;
+	uint8_t *buf = NULL;
+	size_t cap = 0;
+
+	for (;;) {
+		pthread_mutex_lock(&pt->nv.lock);
+		bool run = pt->nv.running;
+		pthread_mutex_unlock(&pt->nv.lock);
+		if (!run) {
+			break;
+		}
+
+		int fd = atomic_load(&pt->nv.fd);
+		if (fd < 0) {
+			char host[64];
+			const char *h = getenv("XRT_PHONE_HOST");
+			if (h != NULL && h[0] != '\0') {
+				snprintf(host, sizeof host, "%s", h);
+			} else if (!nv_find_phone(host, sizeof host)) {
+				nv_sleep_ms(500);
+				continue;
+			}
+			fd = socket(AF_INET, SOCK_STREAM, 0);
+			struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons(NV_PORT)};
+			struct timeval tv = {.tv_sec = 1};
+			if (fd >= 0) {
+				setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+			}
+			if (fd < 0 || inet_pton(AF_INET, host, &sa.sin_addr) != 1 || connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0) {
+				if (fd >= 0) {
+					close(fd);
+				}
+				nv_sleep_ms(500);
+				continue;
+			}
+			int one = 1;
+			setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+			atomic_store(&pt->nv.need_idr, true); // a new viewer starts on a key frame
+			atomic_store(&pt->nv.fd, fd);
+			atomic_store(&pt->nv.connected, true);
+			COMP_INFO(c, "phone: connected to %s:%d (NVENC)", host, NV_PORT);
+		}
+
+		pthread_mutex_lock(&pt->nv.lock);
+		struct timespec until;
+		clock_gettime(CLOCK_REALTIME, &until);
+		until.tv_sec += 1;
+		while (pt->nv.running && pt->nv.msg_len == 0) {
+			if (pthread_cond_timedwait(&pt->nv.cond, &pt->nv.lock, &until) != 0) {
+				break;
+			}
+		}
+		size_t n = pt->nv.msg_len;
+		if (n > 0) {
+			if (cap < n) {
+				buf = realloc(buf, n);
+				cap = buf != NULL ? n : 0;
+			}
+			if (buf != NULL) {
+				memcpy(buf, pt->nv.msg, n);
+			}
+			pt->nv.msg_len = 0;
+		}
+		pthread_mutex_unlock(&pt->nv.lock);
+		if (n == 0 || buf == NULL) {
+			continue;
+		}
+
+		size_t off = 0;
+		while (off < n) {
+			ssize_t w = send(fd, buf + off, n - off, MSG_NOSIGNAL);
+			if (w <= 0) {
+				break;
+			}
+			off += (size_t)w;
+		}
+		if (off < n) {
+			COMP_INFO(c, "phone: the phone left (NVENC)");
+			atomic_store(&pt->nv.connected, false);
+			atomic_store(&pt->nv.fd, -1);
+			close(fd);
+		}
+	}
+	int fd = atomic_load(&pt->nv.fd);
+	if (fd >= 0) {
+		close(fd);
+		atomic_store(&pt->nv.fd, -1);
+	}
+	atomic_store(&pt->nv.connected, false);
+	free(buf);
+	return NULL;
+}
+
+static void
+nv_stop(struct phone_target *pt)
+{
+	if (pt->nv.running) {
+		pthread_mutex_lock(&pt->nv.lock);
+		pt->nv.running = false;
+		pthread_cond_signal(&pt->nv.cond);
+		pthread_mutex_unlock(&pt->nv.lock);
+		pthread_join(pt->nv.thread, NULL);
+		pthread_mutex_destroy(&pt->nv.lock);
+		pthread_cond_destroy(&pt->nv.cond);
+	}
+	if (pt->nv.nv != NULL) {
+		phone_nvenc_destroy(pt->nv.nv);
+		pt->nv.nv = NULL;
+	}
+	free(pt->nv.au);
+	free(pt->nv.msg);
+	pt->nv.au = NULL;
+	pt->nv.msg = NULL;
+	pt->nv.msg_len = pt->nv.msg_cap = 0;
+}
+
+static bool
+nv_start(struct phone_target *pt, uint32_t w, uint32_t h)
+{
+	struct comp_compositor *c = pt->base.c;
+	char why[160] = "";
+	uint32_t fps = (uint32_t)(1e9 / (double)c->settings.nominal_frame_interval_ns + 0.5);
+	const char *br = getenv("XRT_PHONE_BITRATE");
+	uint32_t bitrate = br != NULL && atoi(br) > 0 ? (uint32_t)atoi(br) : 25000000u;
+
+	pt->nv.nv = phone_nvenc_create(w, h, fps, bitrate, why, sizeof why);
+	if (pt->nv.nv == NULL) {
+		COMP_INFO(c, "phone: NVENC not used: %s; the encoder program instead", why);
+		return false;
+	}
+	pt->nv.cap = 4u << 20;
+	pt->nv.au = malloc(pt->nv.cap);
+	pt->nv.msg_cap = pt->nv.cap + 64;
+	pt->nv.msg = malloc(pt->nv.msg_cap);
+	pt->nv.msg_len = 0;
+	atomic_store(&pt->nv.fd, -1);
+	atomic_store(&pt->nv.connected, false);
+	atomic_store(&pt->nv.need_idr, true);
+	pthread_mutex_init(&pt->nv.lock, NULL);
+	pthread_cond_init(&pt->nv.cond, NULL);
+	pt->nv.running = true;
+	if (pt->nv.au == NULL || pt->nv.msg == NULL || pthread_create(&pt->nv.thread, NULL, nv_sender, pt) != 0) {
+		pt->nv.running = false;
+		pthread_mutex_destroy(&pt->nv.lock);
+		pthread_cond_destroy(&pt->nv.cond);
+		nv_stop(pt);
+		return false;
+	}
+	COMP_INFO(c, "phone: NVENC in the compositor, %ux%u at %u fps, %u kbit/s (no ffmpeg)", w, h, fps, bitrate / 1000);
+	return true;
+}
+
+//! Encodes the frame in the readback buffer and leaves its message (length, header, unit) for the sender.
+static void
+nv_send(struct phone_target *pt, int64_t display_time_ns)
+{
+	if (!atomic_load(&pt->nv.connected)) {
+		return; // nobody to show it to: nothing is encoded
+	}
+	struct comp_compositor *c = pt->base.c;
+
+	struct xrt_space_relation rel = XRT_SPACE_RELATION_ZERO;
+	if (c->xdev != NULL) {
+		xrt_device_get_tracked_pose(c->xdev, XRT_INPUT_GENERIC_HEAD_POSE, display_time_ns, &rel);
+	}
+
+	bool idr = atomic_exchange(&pt->nv.need_idr, false);
+	uint32_t frame = pt->enc.frame++;
+	size_t n = phone_nvenc_encode(pt->nv.nv, pt->readback.map, idr, frame, pt->nv.au, pt->nv.cap);
+	if (n == 0) {
+		if (!pt->enc.warned) {
+			COMP_WARN(c, "phone: NVENC failed to encode a frame");
+			pt->enc.warned = true;
+		}
+		return;
+	}
+
+	// 4 bytes big endian: the rest's length; then 40 bytes little endian: frame, time, the pose (qx qy qz qw px py pz); then the unit
+	pthread_mutex_lock(&pt->nv.lock);
+	uint8_t *m = pt->nv.msg;
+	uint32_t len_be = __builtin_bswap32((uint32_t)(40 + n));
+	memcpy(m, &len_be, 4);
+	memcpy(m + 4, &frame, 4);
+	uint64_t t = (uint64_t)os_monotonic_get_ns();
+	memcpy(m + 8, &t, 8);
+	const float pose[7] = {rel.pose.orientation.x, rel.pose.orientation.y, rel.pose.orientation.z, rel.pose.orientation.w,
+	                       rel.pose.position.x,    rel.pose.position.y,    rel.pose.position.z};
+	memcpy(m + 16, pose, 28);
+	memcpy(m + 44, pt->nv.au, n);
+	pt->nv.msg_len = 44 + n;
+	pthread_cond_signal(&pt->nv.cond);
+	pthread_mutex_unlock(&pt->nv.lock);
+}
+#endif
+
 static void
 enc_send(struct phone_target *pt, int64_t display_time_ns)
 {
+#ifdef XRT_HAVE_FFNVCODEC
+	if (pt->nv.nv != NULL) {
+		nv_send(pt, display_time_ns);
+		return;
+	}
+#endif
 	if (pt->enc.fd < 0) {
 		return;
 	}
@@ -546,9 +820,18 @@ target_create_images(struct comp_target *ct,
 		readback_free(pt);
 	}
 	enc_stop(pt);
+#ifdef XRT_HAVE_FFNVCODEC
+	nv_stop(pt);
+#endif
 	pt->enc.warned = false;
 	if (readback_init(pt, create_info->extent.width, create_info->extent.height)) {
+#ifdef XRT_HAVE_FFNVCODEC
+		if (!nv_start(pt, create_info->extent.width, create_info->extent.height)) {
+			enc_start(pt, create_info->extent.width, create_info->extent.height);
+		}
+#else
 		enc_start(pt, create_info->extent.width, create_info->extent.height);
+#endif
 	}
 }
 
@@ -708,6 +991,9 @@ target_destroy(struct comp_target *ct)
 	struct vk_bundle *vk = &pt->base.c->base.vk;
 
 	enc_stop(pt);
+#ifdef XRT_HAVE_FFNVCODEC
+	nv_stop(pt);
+#endif
 
 	// Do this first.
 	u_var_remove_root(pt);

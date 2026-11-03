@@ -38,4 +38,9 @@ SCHED_FIFO at the platform maximum.
   it runs on the NVIDIA GPU's graphics queue); after each frame the image is copied to host memory and written, with the frame id, the
   head's pose at the display time and the time, to an encoder (XRT_PHONE_ENCODER, carbonian devtools/vr/phone/phone-encode: NVENC H.264
   over USB tethering to the phone's app). The simulated HMD takes the phone's size and 90 degrees per eye when SIMULATED_PHONE is on.
+- The phone target encodes with NVENC called directly (compositor/main/comp_phone_nvenc.c, when ffnvcodec's headers are found by
+  pkg-config: libffmpeg-nvenc-dev, MIT, header only; CUDA and NVENC are opened at run time, nothing is linked): one unit per frame,
+  synchronous, so a frame's pose is paired with it exactly; a thread sends from a one-message mailbox (a stalled phone costs frames, not
+  latency; a second without taking data drops the connection and the next frame is an IDR). Without the headers, or without NVENC, the
+  target keeps handing its frames to the encoder program (ffmpeg).
 
