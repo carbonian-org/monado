@@ -175,6 +175,9 @@ enc_start(struct phone_target *pt, uint32_t w, uint32_t h)
 		close(p[1]);
 		close(m[0]);
 		close(m[1]);
+		// the child must not keep what the compositor has open (the head tracking's socket among it: a connection the driver closes
+		// stays half open while a copy of it lives here): everything above descriptor 3 goes
+		close_range(4, ~0U, 0);
 		execvp(argv[0], argv);
 		fprintf(stderr, "phone: cannot run %s: %s\n", argv[0], strerror(errno));
 		_exit(127);
